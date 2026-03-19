@@ -1,0 +1,144 @@
+# sockudo_flutter
+
+Official Flutter and Dart client for Sockudo.
+
+`sockudo_flutter` is a Pusher-compatible realtime client for Flutter applications and pure Dart runtimes. It keeps the subscribe/bind/channel model familiar to existing Pusher users while exposing Sockudo-native features such as filter subscriptions, delta reconstruction, and encrypted channels.
+
+## Features
+
+- WebSocket-backed `SockudoClient`
+- Public, private, presence, and encrypted channels
+- Channel authorization and user authentication
+- Filter-aware subscriptions
+- Fossil and Xdelta3/VCDIFF delta reconstruction in pure Dart
+- Encrypted channel payload decryption with libsodium
+- User sign-in and watchlist event handling
+- CI validation and `pub.dev` publishing workflow
+- Live integration tests against Sockudo on `127.0.0.1:6001`
+
+## Installation
+
+Add the package from `pub.dev`:
+
+```yaml
+dependencies:
+  sockudo_flutter: ^0.1.0
+```
+
+Then import it:
+
+```dart
+import 'package:sockudo_flutter/sockudo_flutter.dart';
+```
+
+## Quick Start
+
+```dart
+import 'package:sockudo_flutter/sockudo_flutter.dart';
+
+final client = SockudoClient(
+  'app-key',
+  const SockudoOptions(
+    cluster: 'local',
+    forceTls: false,
+    enabledTransports: <SockudoTransport>[SockudoTransport.ws],
+    wsHost: '127.0.0.1',
+    wsPort: 6001,
+    wssPort: 6001,
+  ),
+);
+
+final channel = client.subscribe('public-updates');
+channel.bind('price-updated', (data, _) {
+  print(data);
+});
+
+client.connect();
+```
+
+## Advanced Usage
+
+### Channel Authorization
+
+```dart
+final client = SockudoClient(
+  'app-key',
+  SockudoOptions(
+    cluster: 'local',
+    forceTls: false,
+    wsHost: '127.0.0.1',
+    wsPort: 6001,
+    channelAuthorization: ChannelAuthorizationOptions(
+      customHandler: (request) async {
+        return const ChannelAuthorizationData(
+          auth: 'signed-auth-token',
+          channelData: '{"user_id":"42"}',
+        );
+      },
+    ),
+  ),
+);
+```
+
+### Filters and Delta Compression
+
+```dart
+final channel = client.subscribe(
+  'price:btc',
+  options: const SubscriptionOptions(
+    filter: FilterNode(key: 'market', cmp: 'eq', val: 'spot'),
+    delta: ChannelDeltaSettings(
+      enabled: true,
+      algorithm: DeltaAlgorithm.xdelta3,
+    ),
+  ),
+);
+```
+
+### Encrypted Channels
+
+`private-encrypted-*` channels use the `sharedSecret` returned by your auth endpoint or custom handler. Payload decryption is handled automatically.
+
+## Testing
+
+Static checks:
+
+```bash
+flutter analyze
+flutter test
+```
+
+Live integration tests against a local Sockudo server on port `6001`:
+
+```bash
+SOCKUDO_LIVE_TESTS=1 flutter test
+```
+
+The live suite covers:
+
+- public subscribe + publish round-trip
+- delta-enabled delivery
+- encrypted channel decryption
+
+## Publishing
+
+Dry-run publish validation:
+
+```bash
+flutter pub publish --dry-run
+```
+
+Publish:
+
+```bash
+flutter pub publish
+```
+
+GitHub Actions:
+
+- CI: `.github/workflows/ci.yml`
+- Publish: `.github/workflows/publish.yml`
+
+## Status
+
+The package now covers the core Sockudo client feature set, including pure-Dart VCDIFF decoding and encrypted channel handling, and is suitable for publishing as the official Flutter SDK.

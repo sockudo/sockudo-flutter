@@ -1,0 +1,399 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sockudo_flutter/sockudo_flutter.dart';
+import 'package:sockudo_flutter/src/delta_compression.dart';
+import 'package:sockudo_flutter/src/fossil_delta.dart';
+import 'package:sodium/sodium.dart' as sodium;
+import 'package:sodium_libs/sodium_libs.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('validates nested filters', () {
+    final filter = Filter.or(<FilterNode>[
+      Filter.eq('sport', 'football'),
+      Filter.and(<FilterNode>[
+        Filter.eq('type', 'goal'),
+        Filter.gte('xg', '0.8'),
+      ]),
+    ]);
+
+    expect(validateFilter(filter), isNull);
+  });
+
+  test('serializes delta settings', () {
+    expect(
+      const ChannelDeltaSettings(enabled: true).toSubscriptionValue(),
+      isTrue,
+    );
+    expect(
+      const ChannelDeltaSettings(enabled: false).toSubscriptionValue(),
+      isFalse,
+    );
+    expect(
+      const ChannelDeltaSettings(
+        algorithm: DeltaAlgorithm.fossil,
+      ).toSubscriptionValue(),
+      'fossil',
+    );
+  });
+
+  test('applies insert-only fossil delta', () {
+    final result = FossilDelta.apply(
+      Uint8List(0),
+      Uint8List.fromList('5\n5:hello3NPMmh;'.codeUnits),
+    );
+
+    expect(String.fromCharCodes(result), 'hello');
+  });
+
+  test('reconstructs fossil delta events', () {
+    final manager = DeltaCompressionManager(
+      const DeltaOptions(),
+      (_, _) => true,
+    );
+
+    manager.handleFullMessage('ticker:1', '{"data":{"price":101}}', 1, null);
+
+    final event = manager.handleDeltaMessage('ticker:1', <String, Object>{
+      'event': 'price-updated',
+      'delta': 'TQpNOnsiZGF0YSI6eyJwcmljZSI6MTAyfX0yQml0bVg7',
+      'seq': 2,
+      'algorithm': 'fossil',
+    });
+
+    expect(event, isNotNull);
+    expect(event!.event, 'price-updated');
+    expect(event.data, <String, Object>{'price': 102});
+  });
+
+  test('reconstructs xdelta3 events', () {
+    final manager = DeltaCompressionManager(
+      const DeltaOptions(),
+      (_, _) => true,
+    );
+
+    manager.handleFullMessage('ticker:1', '{"data":{"price":101}}', 1, null);
+
+    final event = manager.handleDeltaMessage('ticker:1', <String, Object>{
+      'event': 'price-updated',
+      'delta': '1sPEAAABFgAdFgAWAgB7ImRhdGEiOnsicHJpY2UiOjEwMn19ARY=',
+      'seq': 2,
+      'algorithm': 'xdelta3',
+    });
+
+    expect(event, isNotNull);
+    expect(event!.event, 'price-updated');
+    expect(event.data, <String, Object>{'price': 102});
+  });
+
+  test('live public integration receives published event', () async {
+    if (!_liveTestsEnabled()) {
+      return;
+    }
+
+    final connected = ValueBox<bool>();
+    final subscribed = ValueBox<bool>();
+    final received = ValueBox<Map<Object?, Object?>>();
+
+    final client = SockudoClient(
+      'app-key',
+      const SockudoOptions(
+        cluster: 'local',
+        forceTls: false,
+        enabledTransports: <SockudoTransport>[SockudoTransport.ws],
+        wsHost: '127.0.0.1',
+        wsPort: 6001,
+        wssPort: 6001,
+      ),
+    );
+
+    final channel = client.subscribe('public-updates');
+    client.bind('connected', (_, _) => connected.value = true);
+    channel.bind('pusher:subscription_succeeded', (_, _) {
+      subscribed.value = true;
+    });
+    channel.bind('integration-event', (data, _) {
+      received.value = data as Map<Object?, Object?>?;
+    });
+
+    client.connect();
+    await _waitFor(() => connected.value == true);
+    await _waitFor(() => subscribed.value == true);
+
+    await _publishToLocalSockudo(
+      channel: 'public-updates',
+      eventName: 'integration-event',
+      payload: <String, Object>{
+        'message': 'hello from flutter',
+        'item_id': 'flutter-client',
+        'padding': List<String>.filled(140, 'x').join(),
+      },
+    );
+
+    final payload = await _waitForValue(() => received.value);
+    expect(payload['message'], 'hello from flutter');
+    client.close();
+  });
+
+  test('live delta integration reconstructs compressed event', () async {
+    if (!_liveTestsEnabled()) {
+      return;
+    }
+
+    final connected = ValueBox<bool>();
+    final subscribed = ValueBox<bool>();
+    final prices = <int>[];
+
+    final client = SockudoClient(
+      'app-key',
+      const SockudoOptions(
+        cluster: 'local',
+        forceTls: false,
+        enabledTransports: <SockudoTransport>[SockudoTransport.ws],
+        wsHost: '127.0.0.1',
+        wsPort: 6001,
+        wssPort: 6001,
+        deltaCompression: DeltaOptions(enabled: true),
+      ),
+    );
+
+    final channel = client.subscribe(
+      'price:integration',
+      options: const SubscriptionOptions(
+        delta: ChannelDeltaSettings(enabled: true),
+      ),
+    );
+    client.bind('connected', (_, _) => connected.value = true);
+    channel.bind('pusher:subscription_succeeded', (_, _) {
+      subscribed.value = true;
+    });
+    channel.bind('price-updated', (data, _) {
+      final map = data as Map<Object?, Object?>?;
+      final price = map?['price'] as int?;
+      if (price != null) {
+        prices.add(price);
+      }
+    });
+
+    client.connect();
+    await _waitFor(() => connected.value == true);
+    await _waitFor(() => subscribed.value == true);
+
+    await _publishToLocalSockudo(
+      channel: 'price:integration',
+      eventName: 'price-updated',
+      payload: <String, Object>{
+        'item_id': 'delta-item',
+        'price': 101,
+        'padding': List<String>.filled(180, 'y').join(),
+      },
+    );
+    await _publishToLocalSockudo(
+      channel: 'price:integration',
+      eventName: 'price-updated',
+      payload: <String, Object>{
+        'item_id': 'delta-item',
+        'price': 102,
+        'padding': List<String>.filled(180, 'y').join(),
+      },
+    );
+
+    await _waitFor(() => prices.contains(102));
+    expect(prices.last, 102);
+    client.close();
+  });
+
+  test('live encrypted integration decrypts payload', () async {
+    if (!_liveTestsEnabled()) {
+      return;
+    }
+
+    sodium.Sodium sodiumInstance;
+    try {
+      sodiumInstance = await SodiumInit.init();
+    } catch (_) {
+      return;
+    }
+    final secretBytes = Uint8List.fromList(
+      List<int>.generate(32, (index) => index + 1),
+    );
+    final connected = ValueBox<bool>();
+    final subscribed = ValueBox<bool>();
+    final received = ValueBox<Map<Object?, Object?>>();
+
+    final client = SockudoClient(
+      'app-key',
+      SockudoOptions(
+        cluster: 'local',
+        forceTls: false,
+        enabledTransports: const <SockudoTransport>[SockudoTransport.ws],
+        wsHost: '127.0.0.1',
+        wsPort: 6001,
+        wssPort: 6001,
+        channelAuthorization: ChannelAuthorizationOptions(
+          customHandler: (request) async {
+            return ChannelAuthorizationData(
+              auth:
+                  'app-key:${_hmacSha256Hex('${request.socketId}:${request.channelName}', 'app-secret')}',
+              sharedSecret: base64Encode(secretBytes),
+            );
+          },
+        ),
+      ),
+    );
+
+    final channel = client.subscribe('private-encrypted-live');
+    client.bind('connected', (_, _) => connected.value = true);
+    channel.bind('pusher:subscription_succeeded', (_, _) {
+      subscribed.value = true;
+    });
+    channel.bind('encrypted-event', (data, _) {
+      received.value = data as Map<Object?, Object?>?;
+    });
+
+    client.connect();
+    await _waitFor(() => connected.value == true);
+    await _waitFor(() => subscribed.value == true);
+
+    final payload = await _encryptPayload(
+      sodiumInstance,
+      secretBytes,
+      '{"message":"secret hello","item_id":"enc-item"}',
+    );
+    await _publishRawToLocalSockudo(
+      channel: 'private-encrypted-live',
+      eventName: 'encrypted-event',
+      payload: payload,
+    );
+
+    final decrypted = await _waitForValue(() => received.value);
+    expect(decrypted['message'], 'secret hello');
+    client.close();
+  });
+}
+
+class ValueBox<T> {
+  T? value;
+}
+
+bool _liveTestsEnabled() => Platform.environment['SOCKUDO_LIVE_TESTS'] == '1';
+
+Future<void> _waitFor(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 8),
+}) async {
+  await _waitForValue<bool>(() => predicate() ? true : null, timeout: timeout);
+}
+
+Future<T> _waitForValue<T>(
+  T? Function() supplier, {
+  Duration timeout = const Duration(seconds: 8),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(deadline)) {
+    final value = supplier();
+    if (value != null) {
+      return value;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
+  throw StateError('Timed out waiting for value');
+}
+
+Future<void> _publishToLocalSockudo({
+  required String channel,
+  required String eventName,
+  required Map<String, Object> payload,
+}) {
+  return _publishBodyToLocalSockudo(<String, Object>{
+    'name': eventName,
+    'channels': <String>[channel],
+    'data': jsonEncode(payload),
+  });
+}
+
+Future<void> _publishRawToLocalSockudo({
+  required String channel,
+  required String eventName,
+  required Map<String, String> payload,
+}) {
+  return _publishBodyToLocalSockudo(<String, Object>{
+    'name': eventName,
+    'channels': <String>[channel],
+    'data': jsonEncode(payload),
+  });
+}
+
+Future<void> _publishBodyToLocalSockudo(Map<String, Object> bodyObject) async {
+  const path = '/apps/app-id/events';
+  final body = utf8.encode(jsonEncode(bodyObject));
+  final bodyMd5 = md5.convert(body).toString();
+  final timestamp = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
+  final query = <String, String>{
+    'auth_key': 'app-key',
+    'auth_timestamp': timestamp,
+    'auth_version': '1.0',
+    'body_md5': bodyMd5,
+  };
+  final canonicalQuery = query.entries.toList()
+    ..sort((a, b) => a.key.compareTo(b.key));
+  final canonical = canonicalQuery
+      .map((entry) => '${entry.key}=${entry.value}')
+      .join('&');
+  final signature = _hmacSha256Hex('POST\n$path\n$canonical', 'app-secret');
+  final uri = Uri.parse(
+    'http://127.0.0.1:6001$path?$canonical&auth_signature=$signature',
+  );
+
+  final result = await Process.run('curl', <String>[
+    '-s',
+    '-o',
+    '/tmp/sockudo_flutter_publish_body.txt',
+    '-w',
+    '%{http_code}',
+    '-X',
+    'POST',
+    '-H',
+    'Content-Type: application/json',
+    uri.toString(),
+    '--data-binary',
+    utf8.decode(body),
+  ]);
+
+  final statusCode = int.tryParse('${result.stdout}'.trim()) ?? 0;
+  expect(<int>[200, 202], contains(statusCode));
+}
+
+String _hmacSha256Hex(String value, String secret) {
+  final hmac = Hmac(sha256, utf8.encode(secret));
+  return hmac.convert(utf8.encode(value)).toString();
+}
+
+Future<Map<String, String>> _encryptPayload(
+  sodium.Sodium sodiumInstance,
+  Uint8List secretBytes,
+  String payload,
+) async {
+  final nonce = Uint8List.fromList(
+    List<int>.generate(24, (index) => (index * 3 + 7) & 0xff),
+  );
+  final key = sodium.SecureKey.fromList(sodiumInstance, secretBytes);
+  try {
+    final cipherText = sodiumInstance.crypto.secretBox.easy(
+      message: Uint8List.fromList(utf8.encode(payload)),
+      nonce: nonce,
+      key: key,
+    );
+    return <String, String>{
+      'ciphertext': base64Encode(cipherText),
+      'nonce': base64Encode(nonce),
+    };
+  } finally {
+    key.dispose();
+  }
+}
