@@ -5,6 +5,20 @@ typedef GlobalEventCallback = void Function(String eventName, dynamic data);
 
 enum SockudoTransport { ws, wss }
 
+enum SockudoWireFormat {
+  json,
+  messagepack,
+  protobuf;
+
+  bool get isBinary => this != SockudoWireFormat.json;
+
+  String get queryValue => switch (this) {
+    SockudoWireFormat.json => 'json',
+    SockudoWireFormat.messagepack => 'messagepack',
+    SockudoWireFormat.protobuf => 'protobuf',
+  };
+}
+
 enum ConnectionState {
   initialized,
   connecting,
@@ -89,11 +103,30 @@ class ChannelDeltaSettings {
   }
 }
 
+class MessageExtras {
+  const MessageExtras({this.headers, this.ephemeral, this.idempotencyKey, this.echo});
+
+  final Map<String, Object>? headers;
+  final bool? ephemeral;
+  final String? idempotencyKey;
+  final bool? echo;
+
+  Map<String, dynamic> toJson() {
+    final map = <String, dynamic>{};
+    if (headers != null) map['headers'] = headers;
+    if (ephemeral != null) map['ephemeral'] = ephemeral;
+    if (idempotencyKey != null) map['idempotencyKey'] = idempotencyKey;
+    if (echo != null) map['echo'] = echo;
+    return map;
+  }
+}
+
 class SubscriptionOptions {
-  const SubscriptionOptions({this.filter, this.delta});
+  const SubscriptionOptions({this.filter, this.delta, this.events});
 
   final FilterNode? filter;
   final ChannelDeltaSettings? delta;
+  final List<String>? events;
 }
 
 class DeltaOptions {

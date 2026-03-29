@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -7,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sockudo_flutter/sockudo_flutter.dart';
 import 'package:sockudo_flutter/src/delta_compression.dart';
 import 'package:sockudo_flutter/src/fossil_delta.dart';
+import 'package:sockudo_flutter/src/protocol_codec.dart';
 import 'package:sodium/sodium.dart' as sodium;
 import 'package:sodium_libs/sodium_libs.dart';
 
@@ -91,6 +93,93 @@ void main() {
     expect(event.data, <String, Object>{'price': 102});
   });
 
+  test('encodes websocket URL with v2 format query', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async {
+      await server.close(force: true);
+    });
+
+    final queryBox = ValueBox<Map<String, String>>();
+    unawaited(() async {
+      final request = await server.first;
+      queryBox.value = request.uri.queryParameters;
+      final socket = await WebSocketTransformer.upgrade(request);
+      await socket.close();
+    }());
+
+    final client = SockudoClient(
+      'app-key',
+      SockudoOptions(
+        cluster: 'local',
+        forceTls: false,
+        enabledTransports: const <SockudoTransport>[SockudoTransport.ws],
+        wsHost: '127.0.0.1',
+        wsPort: server.port,
+        wssPort: server.port,
+        wireFormat: SockudoWireFormat.messagepack,
+      ),
+    );
+    addTearDown(client.close);
+
+    client.connect();
+
+    final query = await _waitForValue(() => queryBox.value);
+    expect(query['protocol'], '2');
+    expect(query['format'], 'messagepack');
+  });
+
+  test('round trips messagepack envelopes', () {
+    final encoded = SockudoProtocolCodec.encodeEnvelope(<String, Object?>{
+      'event': 'sockudo:test',
+      'channel': 'chat:room-1',
+      'data': <String, Object?>{'hello': 'world', 'count': 3},
+      '__delta_seq': 7,
+      '__conflation_key': 'room',
+    }, SockudoWireFormat.messagepack);
+
+    final decoded = SockudoProtocolCodec.decodeEvent(
+      encoded,
+      SockudoWireFormat.messagepack,
+    );
+
+    expect(decoded.event, 'sockudo:test');
+    expect(decoded.channel, 'chat:room-1');
+    expect(decoded.data, <String, Object?>{'hello': 'world', 'count': 3});
+    expect(decoded.sequence, 7);
+    expect(decoded.conflationKey, 'room');
+  });
+
+  test('round trips protobuf envelopes', () {
+    final encoded = SockudoProtocolCodec.encodeEnvelope(<String, Object?>{
+      'event': 'sockudo:test',
+      'channel': 'chat:room-1',
+      'data': <String, Object?>{'hello': 'world'},
+      '__delta_seq': 11,
+      '__conflation_key': 'btc',
+      'extras': <String, Object?>{
+        'headers': <String, Object>{'region': 'eu', 'ttl': 5, 'replay': true},
+        'echo': false,
+      },
+    }, SockudoWireFormat.protobuf);
+
+    final decoded = SockudoProtocolCodec.decodeEvent(
+      encoded,
+      SockudoWireFormat.protobuf,
+    );
+
+    expect(decoded.event, 'sockudo:test');
+    expect(decoded.channel, 'chat:room-1');
+    expect(decoded.data, <String, Object?>{'hello': 'world'});
+    expect(decoded.sequence, 11);
+    expect(decoded.conflationKey, 'btc');
+    expect(decoded.extras?.headers, <String, Object>{
+      'region': 'eu',
+      'ttl': 5.0,
+      'replay': true,
+    });
+    expect(decoded.extras?.echo, isFalse);
+  });
+
   test('live public integration receives published event', () async {
     if (!_liveTestsEnabled()) {
       return;
@@ -102,19 +191,20 @@ void main() {
 
     final client = SockudoClient(
       'app-key',
-      const SockudoOptions(
+      SockudoOptions(
         cluster: 'local',
         forceTls: false,
         enabledTransports: <SockudoTransport>[SockudoTransport.ws],
         wsHost: '127.0.0.1',
         wsPort: 6001,
         wssPort: 6001,
+        wireFormat: _liveWireFormat(),
       ),
     );
 
     final channel = client.subscribe('public-updates');
     client.bind('connected', (_, _) => connected.value = true);
-    channel.bind('pusher:subscription_succeeded', (_, _) {
+    channel.bind('sockudo:subscription_succeeded', (_, _) {
       subscribed.value = true;
     });
     channel.bind('integration-event', (data, _) {
@@ -151,7 +241,7 @@ void main() {
 
     final client = SockudoClient(
       'app-key',
-      const SockudoOptions(
+      SockudoOptions(
         cluster: 'local',
         forceTls: false,
         enabledTransports: <SockudoTransport>[SockudoTransport.ws],
@@ -159,6 +249,7 @@ void main() {
         wsPort: 6001,
         wssPort: 6001,
         deltaCompression: DeltaOptions(enabled: true),
+        wireFormat: _liveWireFormat(),
       ),
     );
 
@@ -169,7 +260,7 @@ void main() {
       ),
     );
     client.bind('connected', (_, _) => connected.value = true);
-    channel.bind('pusher:subscription_succeeded', (_, _) {
+    channel.bind('sockudo:subscription_succeeded', (_, _) {
       subscribed.value = true;
     });
     channel.bind('price-updated', (data, _) {
@@ -249,7 +340,7 @@ void main() {
 
     final channel = client.subscribe('private-encrypted-live');
     client.bind('connected', (_, _) => connected.value = true);
-    channel.bind('pusher:subscription_succeeded', (_, _) {
+    channel.bind('sockudo:subscription_succeeded', (_, _) {
       subscribed.value = true;
     });
     channel.bind('encrypted-event', (data, _) {
@@ -282,6 +373,19 @@ class ValueBox<T> {
 }
 
 bool _liveTestsEnabled() => Platform.environment['SOCKUDO_LIVE_TESTS'] == '1';
+
+SockudoWireFormat _liveWireFormat() {
+  switch (Platform.environment['SOCKUDO_WIRE_FORMAT']?.toLowerCase()) {
+    case 'messagepack':
+    case 'msgpack':
+      return SockudoWireFormat.messagepack;
+    case 'protobuf':
+    case 'proto':
+      return SockudoWireFormat.protobuf;
+    default:
+      return SockudoWireFormat.json;
+  }
+}
 
 Future<void> _waitFor(
   bool Function() predicate, {

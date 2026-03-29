@@ -3,14 +3,16 @@ import 'dart:typed_data';
 
 import 'fossil_delta.dart';
 import 'models.dart';
+import 'protocol_prefix.dart';
 import 'support.dart';
 import 'vcdiff_decoder.dart';
 
 class DeltaCompressionManager {
-  DeltaCompressionManager(this.options, this.sendEvent);
+  DeltaCompressionManager(this.options, this.sendEvent, {this.prefix});
 
   final DeltaOptions options;
   final bool Function(String eventName, Object data) sendEvent;
+  final ProtocolPrefix? prefix;
 
   final Map<String, _ChannelState> _channelStates = <String, _ChannelState>{};
   bool _enabled = false;
@@ -26,7 +28,8 @@ class DeltaCompressionManager {
     if (_enabled) {
       return;
     }
-    sendEvent('pusher:enable_delta_compression', <String, Object>{
+    final p = prefix ?? ProtocolPrefix(2);
+    sendEvent(p.event('enable_delta_compression'), <String, Object>{
       'algorithms': options.algorithms
           .map((algorithm) => algorithm.name)
           .toList(),
@@ -200,7 +203,8 @@ class DeltaCompressionManager {
   }
 
   void _requestResync(String channel) {
-    sendEvent('pusher:delta_sync_error', <String, String>{'channel': channel});
+    final p = prefix ?? ProtocolPrefix(2);
+    sendEvent(p.event('delta_sync_error'), <String, String>{'channel': channel});
     _channelStates.remove(channel);
   }
 

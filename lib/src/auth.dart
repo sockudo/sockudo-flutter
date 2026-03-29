@@ -44,7 +44,7 @@ class UserAuthenticationData {
 
 class ChannelAuthorizationOptions {
   const ChannelAuthorizationOptions({
-    this.endpoint = '/pusher/auth',
+    this.endpoint = '/sockudo/auth',
     this.headers = const <String, String>{},
     this.params = const <String, AuthValue>{},
     this.headersProvider,
@@ -62,7 +62,7 @@ class ChannelAuthorizationOptions {
 
 class UserAuthenticationOptions {
   const UserAuthenticationOptions({
-    this.endpoint = '/pusher/user-auth',
+    this.endpoint = '/sockudo/user-auth',
     this.headers = const <String, String>{},
     this.params = const <String, AuthValue>{},
     this.headersProvider,
