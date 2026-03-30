@@ -2,12 +2,12 @@ name: Publish To pub.dev
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
+  release:
+    types: [published]
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   publish:
@@ -19,8 +19,5 @@ jobs:
           channel: stable
       - run: flutter pub get
       - run: flutter pub publish --dry-run
-      - run: flutter pub publish -f
-        env:
-          PUB_DEV_PUBLISH_ACCESS_TOKEN: ${{ secrets.PUB_DEV_PUBLISH_ACCESS_TOKEN }}
-          PUB_DEV_PUBLISH_REFRESH_TOKEN: ${{ secrets.PUB_DEV_PUBLISH_REFRESH_TOKEN }}
-          PUB_DEV_PUBLISH_TOKEN_ENDPOINT: ${{ secrets.PUB_DEV_PUBLISH_TOKEN_ENDPOINT }}
+      - uses: dart-lang/setup-dart@v1
+      - run: dart pub publish -f
