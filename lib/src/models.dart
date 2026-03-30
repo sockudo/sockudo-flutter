@@ -104,7 +104,12 @@ class ChannelDeltaSettings {
 }
 
 class MessageExtras {
-  const MessageExtras({this.headers, this.ephemeral, this.idempotencyKey, this.echo});
+  const MessageExtras({
+    this.headers,
+    this.ephemeral,
+    this.idempotencyKey,
+    this.echo,
+  });
 
   final Map<String, Object>? headers;
   final bool? ephemeral;

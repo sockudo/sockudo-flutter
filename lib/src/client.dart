@@ -310,7 +310,9 @@ class SockudoClient {
       }
 
       // Track serial per channel for connection recovery
-      if (options.connectionRecovery && event.channel != null && event.serial != null) {
+      if (options.connectionRecovery &&
+          event.channel != null &&
+          event.serial != null) {
         _channelSerials[event.channel!] = event.serial!;
       }
 
@@ -839,15 +841,13 @@ class PresenceChannel extends PrivateChannel {
     } else if (event.event == p.internal('subscription_count')) {
       super._handle(event);
     } else if (event.event == p.internal('member_added')) {
-      final data =
-          event.data as Map<Object?, Object?>? ?? <Object?, Object?>{};
+      final data = event.data as Map<Object?, Object?>? ?? <Object?, Object?>{};
       final member = members._add(data);
       if (member != null) {
         _dispatcher.emit(p.event('member_added'), member);
       }
     } else if (event.event == p.internal('member_removed')) {
-      final data =
-          event.data as Map<Object?, Object?>? ?? <Object?, Object?>{};
+      final data = event.data as Map<Object?, Object?>? ?? <Object?, Object?>{};
       final member = members._remove(data);
       if (member != null) {
         _dispatcher.emit(p.event('member_removed'), member);

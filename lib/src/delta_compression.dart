@@ -204,7 +204,9 @@ class DeltaCompressionManager {
 
   void _requestResync(String channel) {
     final p = prefix ?? ProtocolPrefix(2);
-    sendEvent(p.event('delta_sync_error'), <String, String>{'channel': channel});
+    sendEvent(p.event('delta_sync_error'), <String, String>{
+      'channel': channel,
+    });
     _channelStates.remove(channel);
   }
 

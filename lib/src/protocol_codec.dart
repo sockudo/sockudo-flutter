@@ -75,7 +75,10 @@ class SockudoProtocolCodec {
     }
   }
 
-  static SockudoEvent decodeEvent(Object? rawMessage, SockudoWireFormat format) {
+  static SockudoEvent decodeEvent(
+    Object? rawMessage,
+    SockudoWireFormat format,
+  ) {
     final decoded = decodeEnvelope(rawMessage, format);
     final envelope = decoded.envelope;
     final eventName = envelope['event'] as String?;
@@ -111,25 +114,22 @@ class SockudoProtocolCodec {
 
   static Uint8List _encodeMessagePack(Map<String, Object?> envelope) {
     final packer = Packer();
-    _packValue(
-      packer,
-      <Object?>[
-        envelope['event'],
-        envelope['channel'],
-        _encodeMessagePackData(envelope['data']),
-        envelope['name'],
-        envelope['user_id'],
-        envelope['tags'],
-        envelope['sequence'],
-        envelope['conflation_key'],
-        envelope['message_id'],
-        envelope['serial'],
-        envelope['idempotency_key'],
-        _encodeMessagePackExtras(envelope['extras']),
-        envelope['__delta_seq'],
-        envelope['__conflation_key'],
-      ],
-    );
+    _packValue(packer, <Object?>[
+      envelope['event'],
+      envelope['channel'],
+      _encodeMessagePackData(envelope['data']),
+      envelope['name'],
+      envelope['user_id'],
+      envelope['tags'],
+      envelope['sequence'],
+      envelope['conflation_key'],
+      envelope['message_id'],
+      envelope['serial'],
+      envelope['idempotency_key'],
+      _encodeMessagePackExtras(envelope['extras']),
+      envelope['__delta_seq'],
+      envelope['__conflation_key'],
+    ]);
     return packer.takeBytes();
   }
 
@@ -154,7 +154,8 @@ class SockudoProtocolCodec {
           (key, value) => MapEntry(key, _encodeMessagePackHeaderValue(value)),
         ),
       if (extras.ephemeral != null) 'ephemeral': extras.ephemeral,
-      if (extras.idempotencyKey != null) 'idempotency_key': extras.idempotencyKey,
+      if (extras.idempotencyKey != null)
+        'idempotency_key': extras.idempotencyKey,
       if (extras.echo != null) 'echo': extras.echo,
     };
   }
@@ -246,7 +247,9 @@ class SockudoProtocolCodec {
           ? message.deltaConflationKey
           : null,
       'sequence': message.hasSequence() ? message.sequence.toInt() : null,
-      'conflation_key': message.hasConflationKey() ? message.conflationKey : null,
+      'conflation_key': message.hasConflationKey()
+          ? message.conflationKey
+          : null,
     };
 
     if (message.hasData()) {
@@ -478,16 +481,13 @@ class SockudoProtocolCodec {
       return;
     }
     if (value is MessageExtras) {
-      _packValue(
-        packer,
-        <String, Object?>{
-          if (value.headers != null) 'headers': value.headers,
-          if (value.ephemeral != null) 'ephemeral': value.ephemeral,
-          if (value.idempotencyKey != null)
-            'idempotency_key': value.idempotencyKey,
-          if (value.echo != null) 'echo': value.echo,
-        },
-      );
+      _packValue(packer, <String, Object?>{
+        if (value.headers != null) 'headers': value.headers,
+        if (value.ephemeral != null) 'ephemeral': value.ephemeral,
+        if (value.idempotencyKey != null)
+          'idempotency_key': value.idempotencyKey,
+        if (value.echo != null) 'echo': value.echo,
+      });
       return;
     }
     if (value is Map) {
@@ -526,7 +526,9 @@ class SockudoProtocolCodec {
     if (rawMessage is String) {
       return Uint8List.fromList(utf8.encode(rawMessage));
     }
-    throw SockudoException('Unsupported socket payload type: ${rawMessage.runtimeType}');
+    throw SockudoException(
+      'Unsupported socket payload type: ${rawMessage.runtimeType}',
+    );
   }
 
   static Map<String, Object?> _normalizeMap(Object? value) {
