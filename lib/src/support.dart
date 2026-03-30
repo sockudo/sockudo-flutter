@@ -119,8 +119,11 @@ class SockudoEvent {
     this.channel,
     this.data,
     this.userId,
+    this.messageId,
     this.sequence,
     this.conflationKey,
+    this.serial,
+    this.extras,
   });
 
   final String event;
@@ -128,8 +131,11 @@ class SockudoEvent {
   final String? channel;
   final Object? data;
   final String? userId;
+  final String? messageId;
   final int? sequence;
   final String? conflationKey;
+  final int? serial;
+  final MessageExtras? extras;
 }
 
 String encodeQuery(Map<String, Object?> params) {

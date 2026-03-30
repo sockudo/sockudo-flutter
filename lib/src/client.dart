@@ -11,12 +11,16 @@ import 'package:web_socket_channel/status.dart' as ws_status;
 import 'auth.dart';
 import 'delta_compression.dart';
 import 'filter.dart';
+import 'message_dedup.dart';
 import 'models.dart';
+import 'protocol_codec.dart';
+import 'protocol_prefix.dart';
 import 'support.dart';
 
 class SockudoOptions {
   const SockudoOptions({
     required this.cluster,
+    this.protocolVersion = 2,
     this.activityTimeout = const Duration(seconds: 120),
     this.forceTls,
     this.enabledTransports,
@@ -28,18 +32,24 @@ class SockudoOptions {
     this.httpHost,
     this.httpPort = 80,
     this.httpsPort = 443,
-    this.httpPath = '/pusher',
+    this.httpPath = '/sockudo',
     this.pongTimeout = const Duration(seconds: 30),
     this.unavailableTimeout = const Duration(seconds: 10),
     this.enableStats = false,
-    this.statsHost = 'stats.pusher.com',
+    this.statsHost = 'stats.sockudo.com',
     this.timelineParams = const <String, AuthValue>{},
     this.deltaCompression,
+    this.messageDeduplication = true,
+    this.messageDeduplicationCapacity = 1000,
+    this.connectionRecovery = false,
+    this.echoMessages = true,
+    this.wireFormat = SockudoWireFormat.json,
     this.channelAuthorization = const ChannelAuthorizationOptions(),
     this.userAuthentication = const UserAuthenticationOptions(),
   });
 
   final String cluster;
+  final int protocolVersion;
   final Duration activityTimeout;
   final bool? forceTls;
   final List<SockudoTransport>? enabledTransports;
@@ -58,6 +68,11 @@ class SockudoOptions {
   final String statsHost;
   final Map<String, AuthValue> timelineParams;
   final DeltaOptions? deltaCompression;
+  final bool messageDeduplication;
+  final int messageDeduplicationCapacity;
+  final bool connectionRecovery;
+  final bool echoMessages;
+  final SockudoWireFormat wireFormat;
   final ChannelAuthorizationOptions channelAuthorization;
   final UserAuthenticationOptions userAuthentication;
 }
@@ -65,7 +80,8 @@ class SockudoOptions {
 class SockudoClient {
   SockudoClient(this.key, this.options, {http.Client? httpClient})
     : _httpClient = httpClient ?? http.Client(),
-      _config = ResolvedConfiguration(options, httpClient ?? http.Client()) {
+      _config = ResolvedConfiguration(options, httpClient ?? http.Client()),
+      _p = ProtocolPrefix(options.protocolVersion) {
     if (key.isEmpty) {
       throw const SockudoException(
         'You must pass your app key when you instantiate SockudoClient.',
@@ -77,9 +93,14 @@ class SockudoClient {
 
     _deltaManager = options.deltaCompression == null
         ? null
-        : DeltaCompressionManager(options.deltaCompression!, (event, data) {
-            return _sendEvent(event, data, null);
-          });
+        : DeltaCompressionManager(
+            options.deltaCompression!,
+            (event, data) => _sendEvent(event, data, null),
+            prefix: _p,
+          );
+    _deduplicator = options.messageDeduplication
+        ? MessageDeduplicator(capacity: options.messageDeduplicationCapacity)
+        : null;
     user._attach(this);
     watchlist._attach(this);
   }
@@ -88,10 +109,13 @@ class SockudoClient {
   final SockudoOptions options;
   final http.Client _httpClient;
   final ResolvedConfiguration _config;
+  final ProtocolPrefix _p;
   final EventDispatcher _dispatcher = EventDispatcher();
   final Map<String, SockudoChannel> _channels = <String, SockudoChannel>{};
   Future<sodium.Sodium>? _sodium;
   late final DeltaCompressionManager? _deltaManager;
+  late final MessageDeduplicator? _deduplicator;
+  final Map<String, int> _channelSerials = <String, int>{};
 
   IOWebSocketChannel? _webSocket;
   StreamSubscription<Object?>? _socketSubscription;
@@ -165,6 +189,7 @@ class SockudoClient {
     if (channel.isSubscribed) {
       channel._unsubscribe();
     }
+    _channelSerials.remove(channelName);
     _deltaManager?.clearChannelState(channelName);
   }
 
@@ -195,6 +220,7 @@ class SockudoClient {
     for (final channel in _channels.values) {
       channel._disconnect();
     }
+    _deduplicator?.clear();
     _updateState(ConnectionState.disconnected);
   }
 
@@ -218,7 +244,9 @@ class SockudoClient {
     if (channelName != null) {
       payload['channel'] = channelName;
     }
-    webSocket.sink.add(JsonSupport.encode(payload));
+    webSocket.sink.add(
+      SockudoProtocolCodec.encodeEnvelope(payload, options.wireFormat),
+    );
     return true;
   }
 
@@ -270,113 +298,124 @@ class SockudoClient {
 
   void _handleRawMessage(Object? rawMessage) {
     try {
-      final message = rawMessage?.toString() ?? '';
-      final event = _decodeEvent(message);
+      final event = _decodeEvent(rawMessage);
+      final message = event.rawMessage;
       _resetActivityTimer();
 
-      switch (event.event) {
-        case 'pusher:connection_established':
-          final payload = event.data as Map<Object?, Object?>?;
-          final newSocketId = payload?['socket_id'] as String?;
-          if (newSocketId == null) {
-            throw const SockudoException('Invalid handshake');
-          }
-          socketId = newSocketId;
-          _clearUnavailableTimer();
-          _updateState(
-            ConnectionState.connected,
-            metadata: <String, Object?>{'socket_id': newSocketId},
+      // Message deduplication: skip already-processed messages.
+      if (_deduplicator != null && event.messageId != null) {
+        final messageId = event.messageId!;
+        if (_deduplicator.isDuplicate(messageId)) return;
+        _deduplicator.track(messageId);
+      }
+
+      // Track serial per channel for connection recovery
+      if (options.connectionRecovery &&
+          event.channel != null &&
+          event.serial != null) {
+        _channelSerials[event.channel!] = event.serial!;
+      }
+
+      final eventName = event.event;
+      if (eventName == _p.event('connection_established')) {
+        final payload = event.data as Map<Object?, Object?>?;
+        final newSocketId = payload?['socket_id'] as String?;
+        if (newSocketId == null) {
+          throw const SockudoException('Invalid handshake');
+        }
+        socketId = newSocketId;
+        _clearUnavailableTimer();
+        _updateState(
+          ConnectionState.connected,
+          metadata: <String, Object?>{'socket_id': newSocketId},
+        );
+        _subscribeAll();
+        if (options.connectionRecovery && _channelSerials.isNotEmpty) {
+          _sendEvent(
+            _p.event('resume'),
+            jsonEncode(<String, Object?>{'channel_serials': _channelSerials}),
+            null,
           );
-          _subscribeAll();
-          if (options.deltaCompression?.enabled == true) {
-            _deltaManager?.enable();
+        }
+        if (options.deltaCompression?.enabled == true) {
+          _deltaManager?.enable();
+        }
+        user._handleConnected();
+      } else if (eventName == _p.event('error')) {
+        _dispatcher.emit('error', event.data);
+      } else if (eventName == _p.event('ping')) {
+        _sendEvent(_p.event('pong'), const <String, Object?>{}, null);
+      } else if (eventName == _p.event('pong')) {
+        return;
+      } else if (eventName == _p.event('signin_success')) {
+        user._handleSignInSuccess(event.data);
+      } else if (eventName == _p.internal('watchlist_events')) {
+        watchlist._handle(event.data);
+      } else if (eventName == _p.event('delta_compression_enabled')) {
+        _deltaManager?.handleEnabled(event.data);
+        _dispatcher.emit(eventName, event.data);
+      } else if (eventName == _p.event('delta_cache_sync')) {
+        final channelName = event.channel;
+        if (channelName != null) {
+          _deltaManager?.handleCacheSync(channelName, event.data);
+        }
+      } else if (eventName == _p.event('delta')) {
+        final channelName = event.channel;
+        if (channelName != null) {
+          final reconstructed = _deltaManager?.handleDeltaMessage(
+            channelName,
+            event.data,
+          );
+          if (reconstructed != null) {
+            _channels[channelName]?._handle(reconstructed);
+            _dispatcher.emit(reconstructed.event, reconstructed.data);
           }
-          user._handleConnected();
-        case 'pusher:error':
-          _dispatcher.emit('error', event.data);
-        case 'pusher:ping':
-          _sendEvent('pusher:pong', const <String, Object?>{}, null);
-        case 'pusher:pong':
-          return;
-        case 'pusher:signin_success':
-          user._handleSignInSuccess(event.data);
-        case 'pusher_internal:watchlist_events':
-          watchlist._handle(event.data);
-        case 'pusher:delta_compression_enabled':
-          _deltaManager?.handleEnabled(event.data);
-          _dispatcher.emit(event.event, event.data);
-        case 'pusher:delta_cache_sync':
-          final channelName = event.channel;
-          if (channelName != null) {
-            _deltaManager?.handleCacheSync(channelName, event.data);
+        }
+      } else if (eventName == _p.event('resume_success')) {
+        SockudoLogger.debug('Connection recovery succeeded: ${event.data}');
+      } else if (eventName == _p.event('resume_failed')) {
+        final failData = event.data as Map<Object?, Object?>?;
+        final failedChannelName = failData?['channel'] as String?;
+        if (failedChannelName != null) {
+          _channelSerials.remove(failedChannelName);
+          SockudoLogger.warn(
+            'Connection recovery failed for channel: $failedChannelName',
+          );
+          final failedChannel = _channels[failedChannelName];
+          if (failedChannel != null) {
+            unawaited(failedChannel._subscribe());
           }
-        case 'pusher:delta':
-          final channelName = event.channel;
-          if (channelName != null) {
-            final reconstructed = _deltaManager?.handleDeltaMessage(
+        }
+      } else {
+        final channelName = event.channel;
+        if (channelName != null) {
+          _channels[channelName]?._handle(event);
+          if (!_p.isPlatformEvent(eventName) &&
+              !_p.isInternalEvent(eventName) &&
+              event.sequence != null) {
+            _deltaManager?.handleFullMessage(
               channelName,
-              event.data,
-            );
-            if (reconstructed != null) {
-              _channels[channelName]?._handle(reconstructed);
-              _dispatcher.emit(reconstructed.event, reconstructed.data);
-            }
-          }
-        default:
-          final channelName = event.channel;
-          if (channelName != null) {
-            _channels[channelName]?._handle(event);
-            if (!event.event.startsWith('pusher:') &&
-                !event.event.startsWith('pusher_internal:') &&
-                event.sequence != null) {
-              _deltaManager?.handleFullMessage(
-                channelName,
-                _stripDeltaMetadata(message),
-                event.sequence,
-                event.conflationKey,
-              );
-            }
-          }
-          if (!event.event.startsWith('pusher_internal:')) {
-            _dispatcher.emit(
-              event.event,
-              event.data,
-              metadata: EventMetadata(userId: event.userId),
+              _stripDeltaMetadata(message),
+              event.sequence,
+              event.conflationKey,
             );
           }
+        }
+        if (!_p.isInternalEvent(eventName)) {
+          _dispatcher.emit(
+            eventName,
+            event.data,
+            metadata: EventMetadata(userId: event.userId),
+          );
+        }
       }
     } catch (error) {
       _dispatcher.emit('error', error);
     }
   }
 
-  SockudoEvent _decodeEvent(String rawMessage) {
-    final envelope = JsonSupport.decode(rawMessage) as Map<Object?, Object?>;
-    final eventName = envelope['event'] as String?;
-    if (eventName == null) {
-      throw const SockudoException('Unable to decode event envelope');
-    }
-    final rawData = envelope['data'];
-    Object? decodedData = rawData;
-    if (rawData is String) {
-      try {
-        decodedData = JsonSupport.decode(rawData);
-      } catch (_) {
-        decodedData = rawData;
-      }
-    }
-
-    return SockudoEvent(
-      event: eventName,
-      channel: envelope['channel'] as String?,
-      data: decodedData,
-      userId: envelope['user_id'] as String?,
-      rawMessage: rawMessage,
-      sequence: (envelope['__delta_seq'] ?? envelope['sequence']) as int?,
-      conflationKey:
-          (envelope['__conflation_key'] ?? envelope['conflation_key'])
-              as String?,
-    );
+  SockudoEvent _decodeEvent(Object? rawMessage) {
+    return SockudoProtocolCodec.decodeEvent(rawMessage, options.wireFormat);
   }
 
   String _stripDeltaMetadata(String rawMessage) {
@@ -443,17 +482,21 @@ class SockudoClient {
 
   Uri _socketUri(SockudoTransport transport) {
     final isTls = transport == SockudoTransport.wss;
+    final queryParameters = <String, String>{
+      'protocol': '${options.protocolVersion}',
+      'client': 'flutter',
+      'version': '0.1.0',
+      'flash': 'false',
+    };
+    if (options.protocolVersion >= 2) {
+      queryParameters['format'] = options.wireFormat.queryValue;
+    }
     return Uri(
       scheme: isTls ? 'wss' : 'ws',
       host: _config.wsHost,
       port: isTls ? _config.wssPort : _config.wsPort,
       path: '${_config.wsPath}/app/$key',
-      queryParameters: const <String, String>{
-        'protocol': '7',
-        'client': 'flutter',
-        'version': '0.1.0',
-        'flash': 'false',
-      },
+      queryParameters: queryParameters,
     );
   }
 
@@ -477,7 +520,7 @@ class SockudoClient {
   }
 
   void _sendPing() {
-    _sendEvent('pusher:ping', const <String, Object?>{}, null);
+    _sendEvent(_p.event('ping'), const <String, Object?>{}, null);
     _activityTimer?.cancel();
     _activityTimer = Timer(_config.pongTimeout, () {
       _scheduleRetry(Duration.zero);
@@ -631,10 +674,10 @@ class SockudoChannel {
       if (deltaSettings != null) {
         payload['delta'] = deltaSettings!.toSubscriptionValue();
       }
-      client._sendEvent('pusher:subscribe', payload, null);
+      client._sendEvent(client._p.event('subscribe'), payload, null);
     } catch (error) {
       subscriptionPending = false;
-      _dispatcher.emit('pusher:subscription_error', <String, Object?>{
+      _dispatcher.emit(client._p.event('subscription_error'), <String, Object?>{
         'type': 'AuthError',
         'error': error.toString(),
       });
@@ -643,7 +686,7 @@ class SockudoChannel {
 
   void _unsubscribe() {
     isSubscribed = false;
-    client._sendEvent('pusher:unsubscribe', <String, Object?>{
+    client._sendEvent(client._p.event('unsubscribe'), <String, Object?>{
       'channel': name,
     }, null);
   }
@@ -654,27 +697,25 @@ class SockudoChannel {
   }
 
   void _handle(SockudoEvent event) {
-    switch (event.event) {
-      case 'pusher_internal:subscription_succeeded':
-        subscriptionPending = false;
-        isSubscribed = true;
-        if (subscriptionCancelled) {
-          client.unsubscribe(name);
-        } else {
-          _dispatcher.emit('pusher:subscription_succeeded', event.data);
-        }
-      case 'pusher_internal:subscription_count':
-        final data = event.data as Map<Object?, Object?>?;
-        subscriptionCount = data?['subscription_count'] as int?;
-        _dispatcher.emit('pusher:subscription_count', event.data);
-      default:
-        if (!event.event.startsWith('pusher_internal:')) {
-          _dispatcher.emit(
-            event.event,
-            event.data,
-            metadata: EventMetadata(userId: event.userId),
-          );
-        }
+    final p = client._p;
+    if (event.event == p.internal('subscription_succeeded')) {
+      subscriptionPending = false;
+      isSubscribed = true;
+      if (subscriptionCancelled) {
+        client.unsubscribe(name);
+      } else {
+        _dispatcher.emit(p.event('subscription_succeeded'), event.data);
+      }
+    } else if (event.event == p.internal('subscription_count')) {
+      final data = event.data as Map<Object?, Object?>?;
+      subscriptionCount = data?['subscription_count'] as int?;
+      _dispatcher.emit(p.event('subscription_count'), event.data);
+    } else if (!p.isInternalEvent(event.event)) {
+      _dispatcher.emit(
+        event.event,
+        event.data,
+        metadata: EventMetadata(userId: event.userId),
+      );
     }
   }
 }
@@ -785,42 +826,38 @@ class PresenceChannel extends PrivateChannel {
 
   @override
   void _handle(SockudoEvent event) {
-    switch (event.event) {
-      case 'pusher_internal:subscription_succeeded':
-        subscriptionPending = false;
-        isSubscribed = true;
-        if (subscriptionCancelled) {
-          client.unsubscribe(name);
-        } else {
-          final data =
-              event.data as Map<Object?, Object?>? ?? <Object?, Object?>{};
-          members._applySubscriptionData(data);
-          _dispatcher.emit('pusher:subscription_succeeded', members);
-        }
-      case 'pusher_internal:subscription_count':
-        super._handle(event);
-      case 'pusher_internal:member_added':
+    final p = client._p;
+    if (event.event == p.internal('subscription_succeeded')) {
+      subscriptionPending = false;
+      isSubscribed = true;
+      if (subscriptionCancelled) {
+        client.unsubscribe(name);
+      } else {
         final data =
             event.data as Map<Object?, Object?>? ?? <Object?, Object?>{};
-        final member = members._add(data);
-        if (member != null) {
-          _dispatcher.emit('pusher:member_added', member);
-        }
-      case 'pusher_internal:member_removed':
-        final data =
-            event.data as Map<Object?, Object?>? ?? <Object?, Object?>{};
-        final member = members._remove(data);
-        if (member != null) {
-          _dispatcher.emit('pusher:member_removed', member);
-        }
-      default:
-        if (!event.event.startsWith('pusher_internal:')) {
-          _dispatcher.emit(
-            event.event,
-            event.data,
-            metadata: EventMetadata(userId: event.userId),
-          );
-        }
+        members._applySubscriptionData(data);
+        _dispatcher.emit(p.event('subscription_succeeded'), members);
+      }
+    } else if (event.event == p.internal('subscription_count')) {
+      super._handle(event);
+    } else if (event.event == p.internal('member_added')) {
+      final data = event.data as Map<Object?, Object?>? ?? <Object?, Object?>{};
+      final member = members._add(data);
+      if (member != null) {
+        _dispatcher.emit(p.event('member_added'), member);
+      }
+    } else if (event.event == p.internal('member_removed')) {
+      final data = event.data as Map<Object?, Object?>? ?? <Object?, Object?>{};
+      final member = members._remove(data);
+      if (member != null) {
+        _dispatcher.emit(p.event('member_removed'), member);
+      }
+    } else if (!p.isInternalEvent(event.event)) {
+      _dispatcher.emit(
+        event.event,
+        event.data,
+        metadata: EventMetadata(userId: event.userId),
+      );
     }
   }
 
@@ -860,8 +897,8 @@ class EncryptedChannel extends PrivateChannel {
 
   @override
   void _handle(SockudoEvent event) {
-    if (event.event.startsWith('pusher_internal:') ||
-        event.event.startsWith('pusher:')) {
+    final p = client._p;
+    if (p.isInternalEvent(event.event) || p.isPlatformEvent(event.event)) {
       super._handle(event);
       return;
     }
@@ -1012,7 +1049,7 @@ class UserFacade {
         final auth = await client._config.userAuthenticator(
           UserAuthenticationRequest(socketId: currentSocketId),
         );
-        client._sendEvent('pusher:signin', <String, Object?>{
+        client._sendEvent(client._p.event('signin'), <String, Object?>{
           'auth': auth.auth,
           'user_data': auth.userData,
         }, null);
@@ -1032,8 +1069,8 @@ class UserFacade {
       client: client,
     );
     channel.onGlobal((eventName, data) {
-      if (!eventName.startsWith('pusher_internal:') &&
-          !eventName.startsWith('pusher:')) {
+      final p = client._p;
+      if (!p.isInternalEvent(eventName) && !p.isPlatformEvent(eventName)) {
         _dispatcher.emit(eventName, data);
       }
     });
@@ -1074,11 +1111,11 @@ class WatchlistFacade {
 class ResolvedConfiguration {
   ResolvedConfiguration(this.options, http.Client httpClient)
     : cluster = options.cluster,
-      wsHost = options.wsHost ?? 'ws-${options.cluster}.pusher.com',
+      wsHost = options.wsHost ?? 'ws-${options.cluster}.sockudo.com',
       wsPort = options.wsPort,
       wssPort = options.wssPort,
       wsPath = options.wsPath,
-      httpHost = options.httpHost ?? 'sockjs-${options.cluster}.pusher.com',
+      httpHost = options.httpHost ?? 'sockjs-${options.cluster}.sockudo.com',
       httpPort = options.httpPort,
       httpsPort = options.httpsPort,
       httpPath = options.httpPath,
