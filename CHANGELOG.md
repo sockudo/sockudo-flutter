@@ -1,3 +1,7 @@
+## 1.0.0
+
+* Stable release with full Sockudo V1 and V2 protocol support.
+
 ## 0.1.0
 
 * Initial public Dart and Flutter package layout.
