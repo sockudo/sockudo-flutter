@@ -19,5 +19,4 @@ jobs:
           channel: stable
       - run: flutter pub get
       - run: flutter pub publish --dry-run
-      - uses: dart-lang/setup-dart@v1
-      - run: dart pub publish -f
+      - run: flutter pub publish --force
