@@ -18,5 +18,4 @@ jobs:
         with:
           channel: stable
       - run: flutter pub get
-      - run: flutter pub publish --dry-run
       - run: flutter pub publish --force
