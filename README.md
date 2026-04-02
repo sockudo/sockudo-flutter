@@ -56,6 +56,21 @@ channel.bind('price-updated', (data, _) {
 client.connect();
 ```
 
+The default client mode is Protocol V1 compatibility (`protocol=7`). Opt into Protocol V2 explicitly when you want Sockudo-native event prefixes and V2-only features.
+
+```dart
+final v2Client = SockudoClient(
+  'app-key',
+  const SockudoOptions(
+    cluster: 'local',
+    forceTls: false,
+    wsHost: '127.0.0.1',
+    wsPort: 6001,
+    protocolVersion: 2,
+  ),
+);
+```
+
 ## Advanced Usage
 
 ### Channel Authorization

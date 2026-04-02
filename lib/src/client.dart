@@ -20,7 +20,7 @@ import 'support.dart';
 class SockudoOptions {
   const SockudoOptions({
     required this.cluster,
-    this.protocolVersion = 2,
+    this.protocolVersion = 7,
     this.activityTimeout = const Duration(seconds: 120),
     this.forceTls,
     this.enabledTransports,
@@ -488,7 +488,7 @@ class SockudoClient {
       'version': '0.1.0',
       'flash': 'false',
     };
-    if (options.protocolVersion >= 2) {
+    if (options.protocolVersion == 2) {
       queryParameters['format'] = options.wireFormat.queryValue;
     }
     return Uri(

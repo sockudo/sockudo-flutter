@@ -112,6 +112,7 @@ void main() {
       SockudoOptions(
         cluster: 'local',
         forceTls: false,
+        protocolVersion: 2,
         enabledTransports: const <SockudoTransport>[SockudoTransport.ws],
         wsHost: '127.0.0.1',
         wsPort: server.port,
@@ -126,6 +127,41 @@ void main() {
     final query = await _waitForValue(() => queryBox.value);
     expect(query['protocol'], '2');
     expect(query['format'], 'messagepack');
+  });
+
+  test('uses v1 by default and omits the format query', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async {
+      await server.close(force: true);
+    });
+
+    final queryBox = ValueBox<Map<String, String>>();
+    unawaited(() async {
+      final request = await server.first;
+      queryBox.value = request.uri.queryParameters;
+      final socket = await WebSocketTransformer.upgrade(request);
+      await socket.close();
+    }());
+
+    final client = SockudoClient(
+      'app-key',
+      SockudoOptions(
+        cluster: 'local',
+        forceTls: false,
+        enabledTransports: const <SockudoTransport>[SockudoTransport.ws],
+        wsHost: '127.0.0.1',
+        wsPort: server.port,
+        wssPort: server.port,
+        wireFormat: SockudoWireFormat.messagepack,
+      ),
+    );
+    addTearDown(client.close);
+
+    client.connect();
+
+    final query = await _waitForValue(() => queryBox.value);
+    expect(query['protocol'], '7');
+    expect(query.containsKey('format'), isFalse);
   });
 
   test('round trips messagepack envelopes', () {
@@ -194,6 +230,7 @@ void main() {
       SockudoOptions(
         cluster: 'local',
         forceTls: false,
+        protocolVersion: 2,
         enabledTransports: <SockudoTransport>[SockudoTransport.ws],
         wsHost: '127.0.0.1',
         wsPort: 6001,
@@ -244,6 +281,7 @@ void main() {
       SockudoOptions(
         cluster: 'local',
         forceTls: false,
+        protocolVersion: 2,
         enabledTransports: <SockudoTransport>[SockudoTransport.ws],
         wsHost: '127.0.0.1',
         wsPort: 6001,
@@ -322,6 +360,7 @@ void main() {
       SockudoOptions(
         cluster: 'local',
         forceTls: false,
+        protocolVersion: 2,
         enabledTransports: const <SockudoTransport>[SockudoTransport.ws],
         wsHost: '127.0.0.1',
         wsPort: 6001,

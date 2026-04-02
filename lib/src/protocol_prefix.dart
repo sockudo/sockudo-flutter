@@ -1,10 +1,10 @@
 /// Protocol version prefix helpers.
 ///
 /// Protocol v1 uses the original Pusher event prefix ("pusher:" / "pusher_internal:").
-/// Protocol v2 (Sockudo-native, the default) uses "sockudo:" / "sockudo_internal:".
+/// Protocol v2 (Sockudo-native) uses "sockudo:" / "sockudo_internal:".
 class ProtocolPrefix {
   ProtocolPrefix(int version) : _version = version {
-    if (version >= 2) {
+    if (version == 2) {
       _eventPrefix = 'sockudo:';
       _internalPrefix = 'sockudo_internal:';
     } else {
