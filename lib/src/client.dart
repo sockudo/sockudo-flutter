@@ -115,7 +115,8 @@ class SockudoClient {
   Future<sodium.Sodium>? _sodium;
   late final DeltaCompressionManager? _deltaManager;
   late final MessageDeduplicator? _deduplicator;
-  final Map<String, int> _channelSerials = <String, int>{};
+  final Map<String, RecoveryPosition> _channelPositions =
+      <String, RecoveryPosition>{};
 
   IOWebSocketChannel? _webSocket;
   StreamSubscription<Object?>? _socketSubscription;
@@ -166,6 +167,7 @@ class SockudoClient {
     if (options != null) {
       channel.filter = options.filter;
       channel.deltaSettings = options.delta;
+      channel.rewind = options.rewind;
     }
     channel._subscribeIfPossible();
     return channel;
@@ -189,7 +191,7 @@ class SockudoClient {
     if (channel.isSubscribed) {
       channel._unsubscribe();
     }
-    _channelSerials.remove(channelName);
+    _channelPositions.remove(channelName);
     _deltaManager?.clearChannelState(channelName);
   }
 
@@ -229,6 +231,26 @@ class SockudoClient {
   DeltaStats? getDeltaStats() => _deltaManager?.getStats();
 
   void resetDeltaStats() => _deltaManager?.resetStats();
+
+  RecoveryPosition? getRecoveryPosition(String channelName) =>
+      _channelPositions[channelName];
+
+  Map<String, RecoveryPosition> getRecoveryPositions() =>
+      Map<String, RecoveryPosition>.from(_channelPositions);
+
+  void setRecoveryPosition(String channelName, RecoveryPosition? position) {
+    if (position == null) {
+      _channelPositions.remove(channelName);
+    } else {
+      _channelPositions[channelName] = position;
+    }
+  }
+
+  void setRecoveryPositions(Map<String, RecoveryPosition> positions) {
+    _channelPositions
+      ..clear()
+      ..addAll(positions);
+  }
 
   void close() {
     disconnect();
@@ -313,7 +335,11 @@ class SockudoClient {
       if (options.connectionRecovery &&
           event.channel != null &&
           event.serial != null) {
-        _channelSerials[event.channel!] = event.serial!;
+        _channelPositions[event.channel!] = RecoveryPosition(
+          streamId: event.streamId,
+          serial: event.serial!,
+          lastMessageId: event.messageId,
+        );
       }
 
       final eventName = event.event;
@@ -330,10 +356,15 @@ class SockudoClient {
           metadata: <String, Object?>{'socket_id': newSocketId},
         );
         _subscribeAll();
-        if (options.connectionRecovery && _channelSerials.isNotEmpty) {
+        if (options.connectionRecovery && _channelPositions.isNotEmpty) {
           _sendEvent(
             _p.event('resume'),
-            jsonEncode(<String, Object?>{'channel_serials': _channelSerials}),
+            jsonEncode(<String, Object?>{
+              'channel_positions': _channelPositions.map(
+                (channel, position) =>
+                    MapEntry(channel, position.toJson()),
+              ),
+            }),
             null,
           );
         }
@@ -372,12 +403,14 @@ class SockudoClient {
           }
         }
       } else if (eventName == _p.event('resume_success')) {
-        SockudoLogger.debug('Connection recovery succeeded: ${event.data}');
+        final data = _decodeResumeSuccessData(event.data);
+        SockudoLogger.debug('Connection recovery succeeded: $data');
+        _dispatcher.emit(eventName, data);
       } else if (eventName == _p.event('resume_failed')) {
-        final failData = event.data as Map<Object?, Object?>?;
-        final failedChannelName = failData?['channel'] as String?;
-        if (failedChannelName != null) {
-          _channelSerials.remove(failedChannelName);
+        final failData = _decodeResumeFailedData(event.data);
+        final failedChannelName = failData.channel;
+        if (failedChannelName.isNotEmpty) {
+          _channelPositions.remove(failedChannelName);
           SockudoLogger.warn(
             'Connection recovery failed for channel: $failedChannelName',
           );
@@ -386,26 +419,42 @@ class SockudoClient {
             unawaited(failedChannel._subscribe());
           }
         }
+        _dispatcher.emit(eventName, failData);
       } else {
-        final channelName = event.channel;
+        final normalizedEvent = eventName == _p.event('rewind_complete')
+            ? SockudoEvent(
+                event: event.event,
+                rawMessage: event.rawMessage,
+                channel: event.channel,
+                data: _decodeRewindCompleteData(event.data),
+                userId: event.userId,
+                streamId: event.streamId,
+                messageId: event.messageId,
+                sequence: event.sequence,
+                conflationKey: event.conflationKey,
+                serial: event.serial,
+                extras: event.extras,
+              )
+            : event;
+        final channelName = normalizedEvent.channel;
         if (channelName != null) {
-          _channels[channelName]?._handle(event);
+          _channels[channelName]?._handle(normalizedEvent);
           if (!_p.isPlatformEvent(eventName) &&
               !_p.isInternalEvent(eventName) &&
-              event.sequence != null) {
+              normalizedEvent.sequence != null) {
             _deltaManager?.handleFullMessage(
               channelName,
               _stripDeltaMetadata(message),
-              event.sequence,
-              event.conflationKey,
+              normalizedEvent.sequence,
+              normalizedEvent.conflationKey,
             );
           }
         }
         if (!_p.isInternalEvent(eventName)) {
           _dispatcher.emit(
             eventName,
-            event.data,
-            metadata: EventMetadata(userId: event.userId),
+            normalizedEvent.data,
+            metadata: EventMetadata(userId: normalizedEvent.userId),
           );
         }
       }
@@ -416,6 +465,58 @@ class SockudoClient {
 
   SockudoEvent _decodeEvent(Object? rawMessage) {
     return SockudoProtocolCodec.decodeEvent(rawMessage, options.wireFormat);
+  }
+
+  ResumeSuccessData _decodeResumeSuccessData(Object? raw) {
+    final payload = raw is Map ? raw : const <Object?, Object?>{};
+    final recoveredRaw = payload['recovered'];
+    final failedRaw = payload['failed'];
+    return ResumeSuccessData(
+      recovered: recoveredRaw is List
+          ? recoveredRaw
+                .whereType<Map>()
+                .map(
+                  (item) => ResumeRecoveredChannel(
+                    channel: item['channel'] as String? ?? '',
+                    source: item['source'] as String? ?? '',
+                    replayed: (item['replayed'] as num?)?.toInt() ?? 0,
+                  ),
+                )
+                .toList(growable: false)
+          : const <ResumeRecoveredChannel>[],
+      failed: failedRaw is List
+          ? failedRaw
+                .map(_decodeResumeFailedData)
+                .toList(growable: false)
+          : const <ResumeFailedChannel>[],
+    );
+  }
+
+  ResumeFailedChannel _decodeResumeFailedData(Object? raw) {
+    final payload = raw is Map ? raw : const <Object?, Object?>{};
+    return ResumeFailedChannel(
+      channel: payload['channel'] as String? ?? '',
+      code: payload['code'] as String? ?? '',
+      reason: payload['reason'] as String? ?? '',
+      expectedStreamId: payload['expected_stream_id'] as String?,
+      currentStreamId: payload['current_stream_id'] as String?,
+      oldestAvailableSerial:
+          (payload['oldest_available_serial'] as num?)?.toInt(),
+      newestAvailableSerial:
+          (payload['newest_available_serial'] as num?)?.toInt(),
+    );
+  }
+
+  RewindCompleteData _decodeRewindCompleteData(Object? raw) {
+    final payload = raw is Map ? raw : const <Object?, Object?>{};
+    return RewindCompleteData(
+      historicalCount: (payload['historical_count'] as num?)?.toInt() ?? 0,
+      liveCount: (payload['live_count'] as num?)?.toInt() ?? 0,
+      complete: payload['complete'] as bool? ?? false,
+      truncatedByRetention:
+          payload['truncated_by_retention'] as bool? ?? false,
+      truncatedByLimit: payload['truncated_by_limit'] as bool? ?? false,
+    );
   }
 
   String _stripDeltaMetadata(String rawMessage) {
@@ -606,6 +707,7 @@ class SockudoChannel {
   int? subscriptionCount;
   FilterNode? filter;
   ChannelDeltaSettings? deltaSettings;
+  SubscriptionRewind? rewind;
 
   EventBindingToken on(String eventName, EventCallback callback) =>
       _dispatcher.bind(eventName, callback);
@@ -673,6 +775,9 @@ class SockudoChannel {
       }
       if (deltaSettings != null) {
         payload['delta'] = deltaSettings!.toSubscriptionValue();
+      }
+      if (rewind != null) {
+        payload['rewind'] = rewind!.toSubscriptionValue();
       }
       client._sendEvent(client._p.event('subscribe'), payload, null);
     } catch (error) {

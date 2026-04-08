@@ -17,6 +17,7 @@ message ProtoPusherMessage {
   ProtoMessageExtras extras = 12;
   uint64 delta_sequence = 13;
   string delta_conflation_key = 14;
+  string stream_id = 15;
 }
 
 message ProtoMessageData {

@@ -33,6 +33,7 @@ class ProtoPusherMessage extends $pb.GeneratedMessage {
     ProtoMessageExtras? extras,
     $fixnum.Int64? deltaSequence,
     $core.String? deltaConflationKey,
+    $core.String? streamId,
   }) {
     final result = create();
     if (event != null) result.event = event;
@@ -50,6 +51,7 @@ class ProtoPusherMessage extends $pb.GeneratedMessage {
     if (deltaSequence != null) result.deltaSequence = deltaSequence;
     if (deltaConflationKey != null)
       result.deltaConflationKey = deltaConflationKey;
+    if (streamId != null) result.streamId = streamId;
     return result;
   }
 
@@ -91,6 +93,7 @@ class ProtoPusherMessage extends $pb.GeneratedMessage {
         13, _omitFieldNames ? '' : 'deltaSequence', $pb.PbFieldType.OU6,
         defaultOrMaker: $fixnum.Int64.ZERO)
     ..aOS(14, _omitFieldNames ? '' : 'deltaConflationKey')
+    ..aOS(15, _omitFieldNames ? '' : 'streamId')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -235,6 +238,15 @@ class ProtoPusherMessage extends $pb.GeneratedMessage {
   $core.bool hasDeltaConflationKey() => $_has(13);
   @$pb.TagNumber(14)
   void clearDeltaConflationKey() => $_clearField(14);
+
+  @$pb.TagNumber(15)
+  $core.String get streamId => $_getSZ(14);
+  @$pb.TagNumber(15)
+  set streamId($core.String value) => $_setString(14, value);
+  @$pb.TagNumber(15)
+  $core.bool hasStreamId() => $_has(14);
+  @$pb.TagNumber(15)
+  void clearStreamId() => $_clearField(15);
 }
 
 enum ProtoMessageData_Kind { stringValue, structured, jsonValue, notSet }

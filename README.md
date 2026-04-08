@@ -13,6 +13,7 @@ Official Flutter and Dart client for Sockudo.
 - Fossil and Xdelta3/VCDIFF delta reconstruction in pure Dart
 - Encrypted channel payload decryption with libsodium
 - User sign-in and watchlist event handling
+- Continuity-aware connection recovery and subscribe-time rewind on Protocol V2
 - CI validation and `pub.dev` publishing workflow
 - Live integration tests against Sockudo on `127.0.0.1:6001`
 
@@ -108,6 +109,41 @@ final channel = client.subscribe(
     ),
   ),
 );
+```
+
+### Recovery And Rewind
+
+```dart
+final client = SockudoClient(
+  'app-key',
+  const SockudoOptions(
+    cluster: 'local',
+    protocolVersion: 2,
+    forceTls: false,
+    wsHost: '127.0.0.1',
+    wsPort: 6001,
+    connectionRecovery: true,
+  ),
+);
+
+final channel = client.subscribe(
+  'market:BTC',
+  options: const SubscriptionOptions(
+    rewind: SubscriptionRewind.seconds(30),
+  ),
+);
+
+channel.bind('message', (_, __) {
+  print(client.getRecoveryPosition('market:BTC'));
+});
+
+client.bind('sockudo:resume_success', (data, _) {
+  print(data);
+});
+
+channel.bind('sockudo:rewind_complete', (data, _) {
+  print(data);
+});
 ```
 
 ### Encrypted Channels

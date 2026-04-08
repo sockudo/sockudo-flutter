@@ -42,6 +42,11 @@ void main() {
       ).toSubscriptionValue(),
       'fossil',
     );
+    expect(const SubscriptionRewind.count(10).toSubscriptionValue(), 10);
+    expect(
+      const SubscriptionRewind.seconds(30).toSubscriptionValue(),
+      <String, Object>{'seconds': 30},
+    );
   });
 
   test('applies insert-only fossil delta', () {
@@ -169,6 +174,9 @@ void main() {
       'event': 'sockudo:test',
       'channel': 'chat:room-1',
       'data': <String, Object?>{'hello': 'world', 'count': 3},
+      'stream_id': 'stream-1',
+      'message_id': 'msg-1',
+      'serial': 7,
       '__delta_seq': 7,
       '__conflation_key': 'room',
     }, SockudoWireFormat.messagepack);
@@ -181,6 +189,9 @@ void main() {
     expect(decoded.event, 'sockudo:test');
     expect(decoded.channel, 'chat:room-1');
     expect(decoded.data, <String, Object?>{'hello': 'world', 'count': 3});
+    expect(decoded.streamId, 'stream-1');
+    expect(decoded.messageId, 'msg-1');
+    expect(decoded.serial, 7);
     expect(decoded.sequence, 7);
     expect(decoded.conflationKey, 'room');
   });
@@ -190,6 +201,9 @@ void main() {
       'event': 'sockudo:test',
       'channel': 'chat:room-1',
       'data': <String, Object?>{'hello': 'world'},
+      'stream_id': 'stream-2',
+      'message_id': 'msg-2',
+      'serial': 9,
       '__delta_seq': 11,
       '__conflation_key': 'btc',
       'extras': <String, Object?>{
@@ -206,6 +220,9 @@ void main() {
     expect(decoded.event, 'sockudo:test');
     expect(decoded.channel, 'chat:room-1');
     expect(decoded.data, <String, Object?>{'hello': 'world'});
+    expect(decoded.streamId, 'stream-2');
+    expect(decoded.messageId, 'msg-2');
+    expect(decoded.serial, 9);
     expect(decoded.sequence, 11);
     expect(decoded.conflationKey, 'btc');
     expect(decoded.extras?.headers, <String, Object>{

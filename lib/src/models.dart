@@ -127,11 +127,105 @@ class MessageExtras {
 }
 
 class SubscriptionOptions {
-  const SubscriptionOptions({this.filter, this.delta, this.events});
+  const SubscriptionOptions({this.filter, this.delta, this.events, this.rewind});
 
   final FilterNode? filter;
   final ChannelDeltaSettings? delta;
   final List<String>? events;
+  final SubscriptionRewind? rewind;
+}
+
+class SubscriptionRewind {
+  const SubscriptionRewind.count(this.count)
+    : seconds = null,
+      assert(count != null);
+
+  const SubscriptionRewind.seconds(this.seconds)
+    : count = null,
+      assert(seconds != null);
+
+  final int? count;
+  final int? seconds;
+
+  Object toSubscriptionValue() {
+    if (count != null) {
+      return count!;
+    }
+    return <String, Object>{'seconds': seconds!};
+  }
+}
+
+class RecoveryPosition {
+  const RecoveryPosition({
+    this.streamId,
+    required this.serial,
+    this.lastMessageId,
+  });
+
+  final String? streamId;
+  final int serial;
+  final String? lastMessageId;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'serial': serial,
+    if (streamId != null) 'stream_id': streamId,
+    if (lastMessageId != null) 'last_message_id': lastMessageId,
+  };
+}
+
+class ResumeRecoveredChannel {
+  const ResumeRecoveredChannel({
+    required this.channel,
+    required this.source,
+    required this.replayed,
+  });
+
+  final String channel;
+  final String source;
+  final int replayed;
+}
+
+class ResumeFailedChannel {
+  const ResumeFailedChannel({
+    required this.channel,
+    required this.code,
+    required this.reason,
+    this.expectedStreamId,
+    this.currentStreamId,
+    this.oldestAvailableSerial,
+    this.newestAvailableSerial,
+  });
+
+  final String channel;
+  final String code;
+  final String reason;
+  final String? expectedStreamId;
+  final String? currentStreamId;
+  final int? oldestAvailableSerial;
+  final int? newestAvailableSerial;
+}
+
+class ResumeSuccessData {
+  const ResumeSuccessData({required this.recovered, required this.failed});
+
+  final List<ResumeRecoveredChannel> recovered;
+  final List<ResumeFailedChannel> failed;
+}
+
+class RewindCompleteData {
+  const RewindCompleteData({
+    required this.historicalCount,
+    required this.liveCount,
+    required this.complete,
+    required this.truncatedByRetention,
+    required this.truncatedByLimit,
+  });
+
+  final int historicalCount;
+  final int liveCount;
+  final bool complete;
+  final bool truncatedByRetention;
+  final bool truncatedByLimit;
 }
 
 class DeltaOptions {

@@ -25,6 +25,7 @@ const List<String> _messagePackEnvelopeFields = <String>[
   'sequence',
   'conflation_key',
   'message_id',
+  'stream_id',
   'serial',
   'idempotency_key',
   'extras',
@@ -101,6 +102,7 @@ class SockudoProtocolCodec {
       channel: envelope['channel'] as String?,
       data: data,
       userId: envelope['user_id'] as String?,
+      streamId: envelope['stream_id'] as String?,
       rawMessage: decoded.rawMessage,
       messageId: envelope['message_id'] as String?,
       sequence: _asInt(envelope['__delta_seq'] ?? envelope['sequence']),
@@ -124,6 +126,7 @@ class SockudoProtocolCodec {
       envelope['sequence'],
       envelope['conflation_key'],
       envelope['message_id'],
+      envelope['stream_id'],
       envelope['serial'],
       envelope['idempotency_key'],
       _encodeMessagePackExtras(envelope['extras']),
@@ -195,6 +198,11 @@ class SockudoProtocolCodec {
       message.messageId = messageId;
     }
 
+    final streamId = envelope['stream_id'] as String?;
+    if (streamId != null) {
+      message.streamId = streamId;
+    }
+
     final sequence = _asInt(envelope['sequence']);
     if (sequence != null) {
       message.sequence = Int64(sequence);
@@ -239,6 +247,7 @@ class SockudoProtocolCodec {
       'channel': message.hasChannel() ? message.channel : null,
       'user_id': message.hasUserId() ? message.userId : null,
       'message_id': message.hasMessageId() ? message.messageId : null,
+      'stream_id': message.hasStreamId() ? message.streamId : null,
       'serial': message.hasSerial() ? message.serial.toInt() : null,
       '__delta_seq': message.hasDeltaSequence()
           ? message.deltaSequence.toInt()

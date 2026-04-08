@@ -119,6 +119,7 @@ class SockudoEvent {
     this.channel,
     this.data,
     this.userId,
+    this.streamId,
     this.messageId,
     this.sequence,
     this.conflationKey,
@@ -131,6 +132,7 @@ class SockudoEvent {
   final String? channel;
   final Object? data;
   final String? userId;
+  final String? streamId;
   final String? messageId;
   final int? sequence;
   final String? conflationKey;
