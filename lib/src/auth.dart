@@ -77,3 +77,15 @@ class UserAuthenticationOptions {
   final Map<String, AuthValue> Function()? paramsProvider;
   final UserAuthenticationHandler? customHandler;
 }
+
+class PresenceHistoryOptions {
+  const PresenceHistoryOptions({
+    required this.endpoint,
+    this.headers = const <String, String>{},
+    this.headersProvider,
+  });
+
+  final String endpoint;
+  final Map<String, String> headers;
+  final Map<String, String> Function()? headersProvider;
+}

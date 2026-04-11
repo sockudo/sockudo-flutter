@@ -46,6 +46,7 @@ class SockudoOptions {
     this.wireFormat = SockudoWireFormat.json,
     this.channelAuthorization = const ChannelAuthorizationOptions(),
     this.userAuthentication = const UserAuthenticationOptions(),
+    this.presenceHistory,
   });
 
   final String cluster;
@@ -75,6 +76,7 @@ class SockudoOptions {
   final SockudoWireFormat wireFormat;
   final ChannelAuthorizationOptions channelAuthorization;
   final UserAuthenticationOptions userAuthentication;
+  final PresenceHistoryOptions? presenceHistory;
 }
 
 class SockudoClient {
@@ -971,6 +973,18 @@ class PresenceChannel extends PrivateChannel {
     members._reset();
     super._disconnect();
   }
+
+  Future<PresenceHistoryPage> history([
+    PresenceHistoryParams params = const PresenceHistoryParams(),
+  ]) {
+    return client._config.fetchPresenceHistory(name, params);
+  }
+
+  Future<PresenceSnapshot> snapshot([
+    PresenceSnapshotParams params = const PresenceSnapshotParams(),
+  ]) {
+    return client._config.fetchPresenceSnapshot(name, params);
+  }
 }
 
 class EncryptedChannel extends PrivateChannel {
@@ -1351,6 +1365,202 @@ class ResolvedConfiguration {
 
     final parsed = JsonSupport.decode(response.body) as Map<Object?, Object?>;
     return parse(parsed);
+  }
+
+  Future<PresenceHistoryPage> fetchPresenceHistory(
+    String channelName,
+    PresenceHistoryParams params,
+  ) async {
+    final config = options.presenceHistory;
+    if (config == null) {
+      throw const SockudoException(
+        'presenceHistory.endpoint must be configured to use presence.history(). This endpoint should proxy requests to the Sockudo server REST API.',
+      );
+    }
+
+    final payload = await _performPresenceHistoryRequest(
+      endpoint: config.endpoint,
+      headers: <String, String>{
+        ...config.headers,
+        ...?config.headersProvider?.call(),
+      },
+      channelName: channelName,
+      params: params.toJson(),
+      action: 'history',
+    );
+
+    return _decodePresenceHistoryPage(
+      payload,
+      (cursor) => fetchPresenceHistory(
+        channelName,
+        PresenceHistoryParams(
+          direction: params.direction,
+          limit: params.limit,
+          cursor: cursor,
+          startSerial: params.startSerial,
+          endSerial: params.endSerial,
+          startTimeMs: params.startTimeMs,
+          endTimeMs: params.endTimeMs,
+          start: params.start,
+          end: params.end,
+        ),
+      ),
+    );
+  }
+
+  Future<PresenceSnapshot> fetchPresenceSnapshot(
+    String channelName,
+    PresenceSnapshotParams params,
+  ) async {
+    final config = options.presenceHistory;
+    if (config == null) {
+      throw const SockudoException(
+        'presenceHistory.endpoint must be configured to use presence.snapshot(). This endpoint should proxy requests to the Sockudo server REST API.',
+      );
+    }
+
+    final payload = await _performPresenceHistoryRequest(
+      endpoint: config.endpoint,
+      headers: <String, String>{
+        ...config.headers,
+        ...?config.headersProvider?.call(),
+      },
+      channelName: channelName,
+      params: params.toJson(),
+      action: 'snapshot',
+    );
+
+    return _decodePresenceSnapshot(payload);
+  }
+
+  Future<Map<Object?, Object?>> _performPresenceHistoryRequest({
+    required String endpoint,
+    required Map<String, String> headers,
+    required String channelName,
+    required Map<String, Object> params,
+    required String action,
+  }) async {
+    final response = await _httpClient.post(
+      Uri.parse(endpoint),
+      headers: <String, String>{
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: jsonEncode(<String, Object?>{
+        'channel': channelName,
+        'params': params,
+        'action': action,
+      }),
+    );
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw SockudoException(
+        'Presence $action request failed (${response.statusCode}): ${response.body}',
+        statusCode: response.statusCode,
+      );
+    }
+
+    final parsed = JsonSupport.decode(response.body) as Map<Object?, Object?>;
+    return parsed;
+  }
+
+  PresenceHistoryPage _decodePresenceHistoryPage(
+    Map<Object?, Object?> payload,
+    Future<PresenceHistoryPage> Function(String cursor) fetchNext,
+  ) {
+    final items = (payload['items'] as List<Object?>? ?? const <Object?>[])
+        .whereType<Map<Object?, Object?>>()
+        .map(
+          (item) => PresenceHistoryItem(
+            streamId: item['stream_id'] as String? ?? '',
+            serial: (item['serial'] as num?)?.toInt() ?? 0,
+            publishedAtMs: (item['published_at_ms'] as num?)?.toInt() ?? 0,
+            event: item['event'] as String? ?? '',
+            cause: item['cause'] as String? ?? '',
+            userId: item['user_id'] as String? ?? '',
+            connectionId: item['connection_id'] as String?,
+            deadNodeId: item['dead_node_id'] as String?,
+            payloadSizeBytes: (item['payload_size_bytes'] as num?)?.toInt() ?? 0,
+            presenceEvent:
+                item['presence_event'] as Map<Object?, Object?>? ??
+                const <Object?, Object?>{},
+          ),
+        )
+        .toList(growable: false);
+
+    return PresenceHistoryPage(
+      items: items,
+      direction: payload['direction'] as String? ?? 'oldest_first',
+      limit: (payload['limit'] as num?)?.toInt() ?? 0,
+      hasMore: payload['has_more'] as bool? ?? false,
+      nextCursor: payload['next_cursor'] as String?,
+      bounds: _decodePresenceHistoryBounds(
+        payload['bounds'] as Map<Object?, Object?>?,
+      ),
+      continuity: _decodePresenceHistoryContinuity(
+        payload['continuity'] as Map<Object?, Object?>?,
+      ),
+      fetchNext: fetchNext,
+    );
+  }
+
+  PresenceSnapshot _decodePresenceSnapshot(Map<Object?, Object?> payload) {
+    final members = (payload['members'] as List<Object?>? ?? const <Object?>[])
+        .whereType<Map<Object?, Object?>>()
+        .map(
+          (member) => PresenceSnapshotMember(
+            userId: member['user_id'] as String? ?? '',
+            lastEvent: member['last_event'] as String? ?? '',
+            lastEventSerial: (member['last_event_serial'] as num?)?.toInt() ?? 0,
+            lastEventAtMs: (member['last_event_at_ms'] as num?)?.toInt() ?? 0,
+          ),
+        )
+        .toList(growable: false);
+
+    return PresenceSnapshot(
+      channel: payload['channel'] as String? ?? '',
+      members: members,
+      memberCount: (payload['member_count'] as num?)?.toInt() ?? 0,
+      eventsReplayed: (payload['events_replayed'] as num?)?.toInt() ?? 0,
+      snapshotSerial: (payload['snapshot_serial'] as num?)?.toInt(),
+      snapshotTimeMs: (payload['snapshot_time_ms'] as num?)?.toInt(),
+      continuity: _decodePresenceHistoryContinuity(
+        payload['continuity'] as Map<Object?, Object?>?,
+      ),
+    );
+  }
+
+  PresenceHistoryBounds _decodePresenceHistoryBounds(
+    Map<Object?, Object?>? payload,
+  ) {
+    return PresenceHistoryBounds(
+      startSerial: (payload?['start_serial'] as num?)?.toInt(),
+      endSerial: (payload?['end_serial'] as num?)?.toInt(),
+      startTimeMs: (payload?['start_time_ms'] as num?)?.toInt(),
+      endTimeMs: (payload?['end_time_ms'] as num?)?.toInt(),
+    );
+  }
+
+  PresenceHistoryContinuity _decodePresenceHistoryContinuity(
+    Map<Object?, Object?>? payload,
+  ) {
+    return PresenceHistoryContinuity(
+      streamId: payload?['stream_id'] as String?,
+      oldestAvailableSerial:
+          (payload?['oldest_available_serial'] as num?)?.toInt(),
+      newestAvailableSerial:
+          (payload?['newest_available_serial'] as num?)?.toInt(),
+      oldestAvailablePublishedAtMs:
+          (payload?['oldest_available_published_at_ms'] as num?)?.toInt(),
+      newestAvailablePublishedAtMs:
+          (payload?['newest_available_published_at_ms'] as num?)?.toInt(),
+      retainedEvents: (payload?['retained_events'] as num?)?.toInt() ?? 0,
+      retainedBytes: (payload?['retained_bytes'] as num?)?.toInt() ?? 0,
+      degraded: payload?['degraded'] as bool? ?? false,
+      complete: payload?['complete'] as bool? ?? false,
+      truncatedByRetention:
+          payload?['truncated_by_retention'] as bool? ?? false,
+    );
   }
 }
 

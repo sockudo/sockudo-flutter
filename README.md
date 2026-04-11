@@ -8,6 +8,7 @@ Official Flutter and Dart client for Sockudo.
 
 - WebSocket-backed `SockudoClient`
 - Public, private, presence, and encrypted channels
+- Proxy-backed presence history and presence snapshot helpers
 - Channel authorization and user authentication
 - Filter-aware subscriptions
 - Fossil and Xdelta3/VCDIFF delta reconstruction in pure Dart
@@ -144,6 +145,37 @@ client.bind('sockudo:resume_success', (data, _) {
 channel.bind('sockudo:rewind_complete', (data, _) {
   print(data);
 });
+```
+
+### Presence History
+
+Client-side presence history is proxy-backed. The Flutter/Dart client does not sign the server REST API directly; configure `presenceHistory` with a backend endpoint that accepts `{channel, params, action}` and forwards the request using server credentials.
+
+```dart
+final client = SockudoClient(
+  'app-key',
+  SockudoOptions(
+    cluster: 'local',
+    forceTls: false,
+    wsHost: '127.0.0.1',
+    wsPort: 6001,
+    presenceHistory: const PresenceHistoryOptions(
+      endpoint: 'https://api.example.com/sockudo/presence-history',
+    ),
+  ),
+);
+
+final channel = client.subscribe('presence-lobby') as PresenceChannel;
+final page = await channel.history(
+  const PresenceHistoryParams(limit: 50, direction: 'newest_first'),
+);
+if (page.hasNext()) {
+  final nextPage = await page.next();
+}
+
+final snapshot = await channel.snapshot(
+  const PresenceSnapshotParams(atSerial: 4),
+);
 ```
 
 ### Encrypted Channels

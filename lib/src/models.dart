@@ -36,6 +36,186 @@ class EventMetadata {
   final String? userId;
 }
 
+class PresenceHistoryParams {
+  const PresenceHistoryParams({
+    this.direction,
+    this.limit,
+    this.cursor,
+    this.startSerial,
+    this.endSerial,
+    this.startTimeMs,
+    this.endTimeMs,
+    this.start,
+    this.end,
+  });
+
+  final String? direction;
+  final int? limit;
+  final String? cursor;
+  final int? startSerial;
+  final int? endSerial;
+  final int? startTimeMs;
+  final int? endTimeMs;
+  final int? start;
+  final int? end;
+
+  Map<String, Object> toJson() => <String, Object>{
+    if (direction != null) 'direction': direction!,
+    if (limit != null) 'limit': limit!,
+    if (cursor != null) 'cursor': cursor!,
+    if (startSerial != null) 'start_serial': startSerial!,
+    if (endSerial != null) 'end_serial': endSerial!,
+    if (startTimeMs != null) 'start_time_ms': startTimeMs! else if (start != null) 'start_time_ms': start!,
+    if (endTimeMs != null) 'end_time_ms': endTimeMs! else if (end != null) 'end_time_ms': end!,
+  };
+}
+
+class PresenceSnapshotParams {
+  const PresenceSnapshotParams({this.atTimeMs, this.at, this.atSerial});
+
+  final int? atTimeMs;
+  final int? at;
+  final int? atSerial;
+
+  Map<String, Object> toJson() => <String, Object>{
+    if (atTimeMs != null) 'at_time_ms': atTimeMs! else if (at != null) 'at_time_ms': at!,
+    if (atSerial != null) 'at_serial': atSerial!,
+  };
+}
+
+class PresenceHistoryItem {
+  const PresenceHistoryItem({
+    required this.streamId,
+    required this.serial,
+    required this.publishedAtMs,
+    required this.event,
+    required this.cause,
+    required this.userId,
+    required this.connectionId,
+    required this.deadNodeId,
+    required this.payloadSizeBytes,
+    required this.presenceEvent,
+  });
+
+  final String streamId;
+  final int serial;
+  final int publishedAtMs;
+  final String event;
+  final String cause;
+  final String userId;
+  final String? connectionId;
+  final String? deadNodeId;
+  final int payloadSizeBytes;
+  final Map<Object?, Object?> presenceEvent;
+}
+
+class PresenceHistoryBounds {
+  const PresenceHistoryBounds({
+    required this.startSerial,
+    required this.endSerial,
+    required this.startTimeMs,
+    required this.endTimeMs,
+  });
+
+  final int? startSerial;
+  final int? endSerial;
+  final int? startTimeMs;
+  final int? endTimeMs;
+}
+
+class PresenceHistoryContinuity {
+  const PresenceHistoryContinuity({
+    required this.streamId,
+    required this.oldestAvailableSerial,
+    required this.newestAvailableSerial,
+    required this.oldestAvailablePublishedAtMs,
+    required this.newestAvailablePublishedAtMs,
+    required this.retainedEvents,
+    required this.retainedBytes,
+    required this.degraded,
+    required this.complete,
+    required this.truncatedByRetention,
+  });
+
+  final String? streamId;
+  final int? oldestAvailableSerial;
+  final int? newestAvailableSerial;
+  final int? oldestAvailablePublishedAtMs;
+  final int? newestAvailablePublishedAtMs;
+  final int retainedEvents;
+  final int retainedBytes;
+  final bool degraded;
+  final bool complete;
+  final bool truncatedByRetention;
+}
+
+class PresenceSnapshotMember {
+  const PresenceSnapshotMember({
+    required this.userId,
+    required this.lastEvent,
+    required this.lastEventSerial,
+    required this.lastEventAtMs,
+  });
+
+  final String userId;
+  final String lastEvent;
+  final int lastEventSerial;
+  final int lastEventAtMs;
+}
+
+class PresenceSnapshot {
+  const PresenceSnapshot({
+    required this.channel,
+    required this.members,
+    required this.memberCount,
+    required this.eventsReplayed,
+    required this.snapshotSerial,
+    required this.snapshotTimeMs,
+    required this.continuity,
+  });
+
+  final String channel;
+  final List<PresenceSnapshotMember> members;
+  final int memberCount;
+  final int eventsReplayed;
+  final int? snapshotSerial;
+  final int? snapshotTimeMs;
+  final PresenceHistoryContinuity continuity;
+}
+
+class PresenceHistoryPage {
+  PresenceHistoryPage({
+    required this.items,
+    required this.direction,
+    required this.limit,
+    required this.hasMore,
+    required this.nextCursor,
+    required this.bounds,
+    required this.continuity,
+    Future<PresenceHistoryPage> Function(String cursor)? fetchNext,
+  }) : _fetchNext = fetchNext;
+
+  final List<PresenceHistoryItem> items;
+  final String direction;
+  final int limit;
+  final bool hasMore;
+  final String? nextCursor;
+  final PresenceHistoryBounds bounds;
+  final PresenceHistoryContinuity continuity;
+  final Future<PresenceHistoryPage> Function(String cursor)? _fetchNext;
+
+  bool hasNext() => hasMore && nextCursor != null;
+
+  Future<PresenceHistoryPage> next() {
+    final cursor = nextCursor;
+    final fetchNext = _fetchNext;
+    if (cursor == null || fetchNext == null || !hasNext()) {
+      throw StateError('No more pages available');
+    }
+    return fetchNext(cursor);
+  }
+}
+
 sealed class AuthValue {
   const AuthValue();
 

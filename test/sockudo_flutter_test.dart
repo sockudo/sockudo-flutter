@@ -49,6 +49,84 @@ void main() {
     );
   });
 
+  test('presence history params normalize ably aliases', () {
+    expect(
+      const PresenceHistoryParams(
+        direction: 'newest_first',
+        limit: 50,
+        start: 1000,
+        end: 2000,
+      ).toJson(),
+      <String, Object>{
+        'direction': 'newest_first',
+        'limit': 50,
+        'start_time_ms': 1000,
+        'end_time_ms': 2000,
+      },
+    );
+  });
+
+  test('presence history page next uses next cursor', () async {
+    String? capturedCursor;
+    final page = PresenceHistoryPage(
+      items: const <PresenceHistoryItem>[],
+      direction: 'newest_first',
+      limit: 50,
+      hasMore: true,
+      nextCursor: 'cursor-2',
+      bounds: const PresenceHistoryBounds(
+        startSerial: null,
+        endSerial: null,
+        startTimeMs: null,
+        endTimeMs: null,
+      ),
+      continuity: const PresenceHistoryContinuity(
+        streamId: null,
+        oldestAvailableSerial: null,
+        newestAvailableSerial: null,
+        oldestAvailablePublishedAtMs: null,
+        newestAvailablePublishedAtMs: null,
+        retainedEvents: 0,
+        retainedBytes: 0,
+        degraded: false,
+        complete: true,
+        truncatedByRetention: false,
+      ),
+      fetchNext: (cursor) async {
+        capturedCursor = cursor;
+        return PresenceHistoryPage(
+          items: const <PresenceHistoryItem>[],
+          direction: 'newest_first',
+          limit: 50,
+          hasMore: false,
+          nextCursor: null,
+          bounds: const PresenceHistoryBounds(
+            startSerial: null,
+            endSerial: null,
+            startTimeMs: null,
+            endTimeMs: null,
+          ),
+          continuity: const PresenceHistoryContinuity(
+            streamId: null,
+            oldestAvailableSerial: null,
+            newestAvailableSerial: null,
+            oldestAvailablePublishedAtMs: null,
+            newestAvailablePublishedAtMs: null,
+            retainedEvents: 0,
+            retainedBytes: 0,
+            degraded: false,
+            complete: true,
+            truncatedByRetention: false,
+          ),
+        );
+      },
+    );
+
+    expect(page.hasNext(), isTrue);
+    await page.next();
+    expect(capturedCursor, 'cursor-2');
+  });
+
   test('applies insert-only fossil delta', () {
     final result = FossilDelta.apply(
       Uint8List(0),
