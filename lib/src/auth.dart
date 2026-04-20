@@ -89,3 +89,15 @@ class PresenceHistoryOptions {
   final Map<String, String> headers;
   final Map<String, String> Function()? headersProvider;
 }
+
+class VersionedMessagesOptions {
+  const VersionedMessagesOptions({
+    required this.endpoint,
+    this.headers = const <String, String>{},
+    this.headersProvider,
+  });
+
+  final String endpoint;
+  final Map<String, String> headers;
+  final Map<String, String> Function()? headersProvider;
+}

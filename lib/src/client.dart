@@ -47,6 +47,7 @@ class SockudoOptions {
     this.channelAuthorization = const ChannelAuthorizationOptions(),
     this.userAuthentication = const UserAuthenticationOptions(),
     this.presenceHistory,
+    this.versionedMessages,
   });
 
   final String cluster;
@@ -77,6 +78,7 @@ class SockudoOptions {
   final ChannelAuthorizationOptions channelAuthorization;
   final UserAuthenticationOptions userAuthentication;
   final PresenceHistoryOptions? presenceHistory;
+  final VersionedMessagesOptions? versionedMessages;
 }
 
 class SockudoClient {
@@ -363,8 +365,7 @@ class SockudoClient {
             _p.event('resume'),
             jsonEncode(<String, Object?>{
               'channel_positions': _channelPositions.map(
-                (channel, position) =>
-                    MapEntry(channel, position.toJson()),
+                (channel, position) => MapEntry(channel, position.toJson()),
               ),
             }),
             null,
@@ -487,9 +488,7 @@ class SockudoClient {
                 .toList(growable: false)
           : const <ResumeRecoveredChannel>[],
       failed: failedRaw is List
-          ? failedRaw
-                .map(_decodeResumeFailedData)
-                .toList(growable: false)
+          ? failedRaw.map(_decodeResumeFailedData).toList(growable: false)
           : const <ResumeFailedChannel>[],
     );
   }
@@ -502,10 +501,10 @@ class SockudoClient {
       reason: payload['reason'] as String? ?? '',
       expectedStreamId: payload['expected_stream_id'] as String?,
       currentStreamId: payload['current_stream_id'] as String?,
-      oldestAvailableSerial:
-          (payload['oldest_available_serial'] as num?)?.toInt(),
-      newestAvailableSerial:
-          (payload['newest_available_serial'] as num?)?.toInt(),
+      oldestAvailableSerial: (payload['oldest_available_serial'] as num?)
+          ?.toInt(),
+      newestAvailableSerial: (payload['newest_available_serial'] as num?)
+          ?.toInt(),
     );
   }
 
@@ -515,8 +514,7 @@ class SockudoClient {
       historicalCount: (payload['historical_count'] as num?)?.toInt() ?? 0,
       liveCount: (payload['live_count'] as num?)?.toInt() ?? 0,
       complete: payload['complete'] as bool? ?? false,
-      truncatedByRetention:
-          payload['truncated_by_retention'] as bool? ?? false,
+      truncatedByRetention: payload['truncated_by_retention'] as bool? ?? false,
       truncatedByLimit: payload['truncated_by_limit'] as bool? ?? false,
     );
   }
@@ -985,6 +983,23 @@ class PresenceChannel extends PrivateChannel {
   ]) {
     return client._config.fetchPresenceSnapshot(name, params);
   }
+
+  Future<ChannelHistoryPageProxy> channelHistory([
+    ChannelHistoryParams params = const ChannelHistoryParams(),
+  ]) {
+    return client._config.fetchChannelHistory(name, params);
+  }
+
+  Future<Map<Object?, Object?>> getMessage(String messageSerial) {
+    return client._config.fetchLatestMessage(name, messageSerial);
+  }
+
+  Future<MessageVersionsPage> getMessageVersions(
+    String messageSerial, [
+    MessageVersionsParams params = const MessageVersionsParams(),
+  ]) {
+    return client._config.fetchMessageVersions(name, messageSerial, params);
+  }
 }
 
 class EncryptedChannel extends PrivateChannel {
@@ -1433,23 +1448,127 @@ class ResolvedConfiguration {
     return _decodePresenceSnapshot(payload);
   }
 
+  Future<ChannelHistoryPageProxy> fetchChannelHistory(
+    String channelName,
+    ChannelHistoryParams params,
+  ) async {
+    final config = options.versionedMessages;
+    if (config == null) {
+      throw const SockudoException(
+        'versionedMessages.endpoint must be configured to use channelHistory(). This endpoint should proxy requests to the Sockudo server REST API.',
+      );
+    }
+
+    final payload = await _performPresenceHistoryRequest(
+      endpoint: config.endpoint,
+      headers: <String, String>{
+        ...config.headers,
+        ...?config.headersProvider?.call(),
+      },
+      channelName: channelName,
+      params: params.toJson(),
+      action: 'channel_history',
+    );
+
+    return _decodeChannelHistoryPage(
+      payload,
+      (cursor) => fetchChannelHistory(
+        channelName,
+        ChannelHistoryParams(
+          direction: params.direction,
+          limit: params.limit,
+          cursor: cursor,
+          startSerial: params.startSerial,
+          endSerial: params.endSerial,
+          startTimeMs: params.startTimeMs,
+          endTimeMs: params.endTimeMs,
+        ),
+      ),
+    );
+  }
+
+  Future<Map<Object?, Object?>> fetchLatestMessage(
+    String channelName,
+    String messageSerial,
+  ) async {
+    final config = options.versionedMessages;
+    if (config == null) {
+      throw const SockudoException(
+        'versionedMessages.endpoint must be configured to use getMessage(). This endpoint should proxy requests to the Sockudo server REST API.',
+      );
+    }
+
+    final payload = await _performPresenceHistoryRequest(
+      endpoint: config.endpoint,
+      headers: <String, String>{
+        ...config.headers,
+        ...?config.headersProvider?.call(),
+      },
+      channelName: channelName,
+      params: const <String, Object>{},
+      action: 'get_message',
+      messageSerial: messageSerial,
+    );
+
+    return payload['item'] as Map<Object?, Object?>? ??
+        const <Object?, Object?>{};
+  }
+
+  Future<MessageVersionsPage> fetchMessageVersions(
+    String channelName,
+    String messageSerial,
+    MessageVersionsParams params,
+  ) async {
+    final config = options.versionedMessages;
+    if (config == null) {
+      throw const SockudoException(
+        'versionedMessages.endpoint must be configured to use getMessageVersions(). This endpoint should proxy requests to the Sockudo server REST API.',
+      );
+    }
+
+    final payload = await _performPresenceHistoryRequest(
+      endpoint: config.endpoint,
+      headers: <String, String>{
+        ...config.headers,
+        ...?config.headersProvider?.call(),
+      },
+      channelName: channelName,
+      params: params.toJson(),
+      action: 'get_message_versions',
+      messageSerial: messageSerial,
+    );
+
+    return _decodeMessageVersionsPage(
+      payload,
+      channelName,
+      (cursor) => fetchMessageVersions(
+        channelName,
+        messageSerial,
+        MessageVersionsParams(
+          direction: params.direction,
+          limit: params.limit,
+          cursor: cursor,
+        ),
+      ),
+    );
+  }
+
   Future<Map<Object?, Object?>> _performPresenceHistoryRequest({
     required String endpoint,
     required Map<String, String> headers,
     required String channelName,
     required Map<String, Object> params,
     required String action,
+    String? messageSerial,
   }) async {
     final response = await _httpClient.post(
       Uri.parse(endpoint),
-      headers: <String, String>{
-        'Content-Type': 'application/json',
-        ...headers,
-      },
+      headers: <String, String>{'Content-Type': 'application/json', ...headers},
       body: jsonEncode(<String, Object?>{
         'channel': channelName,
         'params': params,
         'action': action,
+        'messageSerial': messageSerial,
       }),
     );
 
@@ -1462,6 +1581,50 @@ class ResolvedConfiguration {
 
     final parsed = JsonSupport.decode(response.body) as Map<Object?, Object?>;
     return parsed;
+  }
+
+  ChannelHistoryPageProxy _decodeChannelHistoryPage(
+    Map<Object?, Object?> payload,
+    Future<ChannelHistoryPageProxy> Function(String cursor) fetchNext,
+  ) {
+    final items = (payload['items'] as List<Object?>? ?? const <Object?>[])
+        .whereType<Map<Object?, Object?>>()
+        .toList(growable: false);
+
+    return ChannelHistoryPageProxy(
+      items: items,
+      direction: payload['direction'] as String? ?? 'oldest_first',
+      limit: (payload['limit'] as num?)?.toInt() ?? 0,
+      hasMore: payload['has_more'] as bool? ?? false,
+      nextCursor: payload['next_cursor'] as String?,
+      bounds:
+          payload['bounds'] as Map<Object?, Object?>? ??
+          const <Object?, Object?>{},
+      continuity:
+          payload['continuity'] as Map<Object?, Object?>? ??
+          const <Object?, Object?>{},
+      fetchNext: fetchNext,
+    );
+  }
+
+  MessageVersionsPage _decodeMessageVersionsPage(
+    Map<Object?, Object?> payload,
+    String channelName,
+    Future<MessageVersionsPage> Function(String cursor) fetchNext,
+  ) {
+    final items = (payload['items'] as List<Object?>? ?? const <Object?>[])
+        .whereType<Map<Object?, Object?>>()
+        .toList(growable: false);
+
+    return MessageVersionsPage(
+      channel: payload['channel'] as String? ?? channelName,
+      items: items,
+      direction: payload['direction'] as String? ?? 'oldest_first',
+      limit: (payload['limit'] as num?)?.toInt() ?? 0,
+      hasMore: payload['has_more'] as bool? ?? false,
+      nextCursor: payload['next_cursor'] as String?,
+      fetchNext: fetchNext,
+    );
   }
 
   PresenceHistoryPage _decodePresenceHistoryPage(
@@ -1480,7 +1643,8 @@ class ResolvedConfiguration {
             userId: item['user_id'] as String? ?? '',
             connectionId: item['connection_id'] as String?,
             deadNodeId: item['dead_node_id'] as String?,
-            payloadSizeBytes: (item['payload_size_bytes'] as num?)?.toInt() ?? 0,
+            payloadSizeBytes:
+                (item['payload_size_bytes'] as num?)?.toInt() ?? 0,
             presenceEvent:
                 item['presence_event'] as Map<Object?, Object?>? ??
                 const <Object?, Object?>{},
@@ -1511,7 +1675,8 @@ class ResolvedConfiguration {
           (member) => PresenceSnapshotMember(
             userId: member['user_id'] as String? ?? '',
             lastEvent: member['last_event'] as String? ?? '',
-            lastEventSerial: (member['last_event_serial'] as num?)?.toInt() ?? 0,
+            lastEventSerial:
+                (member['last_event_serial'] as num?)?.toInt() ?? 0,
             lastEventAtMs: (member['last_event_at_ms'] as num?)?.toInt() ?? 0,
           ),
         )
@@ -1546,10 +1711,10 @@ class ResolvedConfiguration {
   ) {
     return PresenceHistoryContinuity(
       streamId: payload?['stream_id'] as String?,
-      oldestAvailableSerial:
-          (payload?['oldest_available_serial'] as num?)?.toInt(),
-      newestAvailableSerial:
-          (payload?['newest_available_serial'] as num?)?.toInt(),
+      oldestAvailableSerial: (payload?['oldest_available_serial'] as num?)
+          ?.toInt(),
+      newestAvailableSerial: (payload?['newest_available_serial'] as num?)
+          ?.toInt(),
       oldestAvailablePublishedAtMs:
           (payload?['oldest_available_published_at_ms'] as num?)?.toInt(),
       newestAvailablePublishedAtMs:

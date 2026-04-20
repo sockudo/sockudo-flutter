@@ -60,13 +60,13 @@ class PresenceHistoryParams {
   final int? end;
 
   Map<String, Object> toJson() => <String, Object>{
-    if (direction != null) 'direction': direction!,
-    if (limit != null) 'limit': limit!,
-    if (cursor != null) 'cursor': cursor!,
-    if (startSerial != null) 'start_serial': startSerial!,
-    if (endSerial != null) 'end_serial': endSerial!,
-    if (startTimeMs != null) 'start_time_ms': startTimeMs! else if (start != null) 'start_time_ms': start!,
-    if (endTimeMs != null) 'end_time_ms': endTimeMs! else if (end != null) 'end_time_ms': end!,
+    'direction': ?direction,
+    'limit': ?limit,
+    'cursor': ?cursor,
+    'start_serial': ?startSerial,
+    'end_serial': ?endSerial,
+    'start_time_ms': ?(startTimeMs ?? start),
+    'end_time_ms': ?(endTimeMs ?? end),
   };
 }
 
@@ -78,8 +78,8 @@ class PresenceSnapshotParams {
   final int? atSerial;
 
   Map<String, Object> toJson() => <String, Object>{
-    if (atTimeMs != null) 'at_time_ms': atTimeMs! else if (at != null) 'at_time_ms': at!,
-    if (atSerial != null) 'at_serial': atSerial!,
+    'at_time_ms': ?(atTimeMs ?? at),
+    'at_serial': ?atSerial,
   };
 }
 
@@ -216,6 +216,114 @@ class PresenceHistoryPage {
   }
 }
 
+class ChannelHistoryParams {
+  const ChannelHistoryParams({
+    this.direction,
+    this.limit,
+    this.cursor,
+    this.startSerial,
+    this.endSerial,
+    this.startTimeMs,
+    this.endTimeMs,
+  });
+
+  final String? direction;
+  final int? limit;
+  final String? cursor;
+  final int? startSerial;
+  final int? endSerial;
+  final int? startTimeMs;
+  final int? endTimeMs;
+
+  Map<String, Object> toJson() => <String, Object>{
+    'direction': ?direction,
+    'limit': ?limit,
+    'cursor': ?cursor,
+    'start_serial': ?startSerial,
+    'end_serial': ?endSerial,
+    'start_time_ms': ?startTimeMs,
+    'end_time_ms': ?endTimeMs,
+  };
+}
+
+class ChannelHistoryPageProxy {
+  ChannelHistoryPageProxy({
+    required this.items,
+    required this.direction,
+    required this.limit,
+    required this.hasMore,
+    required this.nextCursor,
+    required this.bounds,
+    required this.continuity,
+    Future<ChannelHistoryPageProxy> Function(String cursor)? fetchNext,
+  }) : _fetchNext = fetchNext;
+
+  final List<Map<Object?, Object?>> items;
+  final String direction;
+  final int limit;
+  final bool hasMore;
+  final String? nextCursor;
+  final Map<Object?, Object?> bounds;
+  final Map<Object?, Object?> continuity;
+  final Future<ChannelHistoryPageProxy> Function(String cursor)? _fetchNext;
+
+  bool hasNext() => hasMore && nextCursor != null;
+
+  Future<ChannelHistoryPageProxy> next() {
+    final cursor = nextCursor;
+    final fetchNext = _fetchNext;
+    if (cursor == null || fetchNext == null || !hasNext()) {
+      throw StateError('No more pages available');
+    }
+    return fetchNext(cursor);
+  }
+}
+
+class MessageVersionsParams {
+  const MessageVersionsParams({this.direction, this.limit, this.cursor});
+
+  final String? direction;
+  final int? limit;
+  final String? cursor;
+
+  Map<String, Object> toJson() => <String, Object>{
+    'direction': ?direction,
+    'limit': ?limit,
+    'cursor': ?cursor,
+  };
+}
+
+class MessageVersionsPage {
+  MessageVersionsPage({
+    required this.channel,
+    required this.items,
+    required this.direction,
+    required this.limit,
+    required this.hasMore,
+    required this.nextCursor,
+    Future<MessageVersionsPage> Function(String cursor)? fetchNext,
+  }) : _fetchNext = fetchNext;
+
+  final String channel;
+  final List<Map<Object?, Object?>> items;
+  final String direction;
+  final int limit;
+  final bool hasMore;
+  final String? nextCursor;
+  final Future<MessageVersionsPage> Function(String cursor)? _fetchNext;
+
+  bool hasNext() => hasMore && nextCursor != null;
+
+  Future<MessageVersionsPage> next() {
+    final cursor = nextCursor;
+    final fetchNext = _fetchNext;
+    if (cursor == null || fetchNext == null || !hasNext()) {
+      throw StateError('No more pages available');
+    }
+    return fetchNext(cursor);
+  }
+}
+
 sealed class AuthValue {
   const AuthValue();
 
@@ -307,7 +415,12 @@ class MessageExtras {
 }
 
 class SubscriptionOptions {
-  const SubscriptionOptions({this.filter, this.delta, this.events, this.rewind});
+  const SubscriptionOptions({
+    this.filter,
+    this.delta,
+    this.events,
+    this.rewind,
+  });
 
   final FilterNode? filter;
   final ChannelDeltaSettings? delta;

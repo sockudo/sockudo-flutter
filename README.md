@@ -147,6 +147,57 @@ channel.bind('sockudo:rewind_complete', (data, _) {
 });
 ```
 
+### Mutable Messages (Release 4.3)
+
+Protocol V2 mutable messages use:
+
+- `sockudo:message.update`
+- `sockudo:message.delete`
+- `sockudo:message.append`
+
+Client rule:
+
+- `message.update` replaces local content with the full event payload
+- `message.delete` is the latest visible version and may carry `null` data
+- `message.append` concatenates onto the current local string state
+
+If you receive `message.append` before you have a string base, fetch the latest visible message first and seed local state before applying more appends.
+
+For historical inspection, use:
+
+- `GET /apps/{appId}/channels/{channelName}/messages/{messageSerial}` for the latest visible version
+- `GET /apps/{appId}/channels/{channelName}/messages/{messageSerial}/versions` for preserved versions in `version_serial` order
+
+```dart
+import 'package:sockudo_flutter/sockudo_flutter.dart';
+
+final client = SockudoClient(
+  'app-key',
+  const SockudoOptions(
+    cluster: 'local',
+    forceTls: false,
+    wsHost: '127.0.0.1',
+    wsPort: 6001,
+    protocolVersion: 2,
+  ),
+);
+
+MutableMessageState? state;
+
+final channel = client.subscribe('chat:room-1');
+channel.bindGlobal((eventName, data) {
+  if (data is! SockudoEvent || !isMutableMessageEvent(data)) return;
+  try {
+    state = reduceMutableMessageEvent(state, data);
+    print('${state?.messageSerial} ${state?.action} ${state?.data}');
+  } catch (e) {
+    print('mutable message reduction failed: $e');
+  }
+});
+
+client.connect();
+```
+
 ### Presence History
 
 Client-side presence history is proxy-backed. The Flutter/Dart client does not sign the server REST API directly; configure `presenceHistory` with a backend endpoint that accepts `{channel, params, action}` and forwards the request using server credentials.
