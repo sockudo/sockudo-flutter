@@ -362,6 +362,93 @@ void main() {
     client.close();
   });
 
+  test('live raw v2 idle heartbeat uses control frames', () async {
+    if (!_liveTestsEnabled()) {
+      return;
+    }
+
+    final socket = await WebSocket.connect(_rawSocketUrl(2));
+    final messages = <Object?>[];
+    final subscription = socket.listen(messages.add);
+    addTearDown(() async {
+      await subscription.cancel();
+      await socket.close();
+    });
+
+    final handshake = jsonDecode(
+      await _waitForValue(() => messages.isNotEmpty ? messages.removeAt(0) as String : null),
+    ) as Map<String, Object?>;
+    expect(handshake['event'], 'sockudo:connection_established');
+
+    await Future<void>.delayed(const Duration(seconds: 8));
+    expect(messages, isEmpty);
+  });
+
+  test('live raw v2 fallback pong has no metadata', () async {
+    if (!_liveTestsEnabled()) {
+      return;
+    }
+
+    final socket = await WebSocket.connect(_rawSocketUrl(2));
+    final messages = <Object?>[];
+    final subscription = socket.listen(messages.add);
+    addTearDown(() async {
+      await subscription.cancel();
+      await socket.close();
+    });
+
+    final handshake = jsonDecode(
+      await _waitForValue(() => messages.isNotEmpty ? messages.removeAt(0) as String : null),
+    ) as Map<String, Object?>;
+    expect(handshake['event'], 'sockudo:connection_established');
+
+    socket.add(jsonEncode(<String, Object>{'event': 'sockudo:ping', 'data': <String, Object>{}}));
+    final pong = jsonDecode(
+      await _waitForValue(() => messages.isNotEmpty ? messages.removeAt(0) as String : null),
+    ) as Map<String, Object?>;
+    expect(pong['event'], 'sockudo:pong');
+    expect(pong.containsKey('message_id'), isFalse);
+    expect(pong.containsKey('serial'), isFalse);
+    expect(pong.containsKey('stream_id'), isFalse);
+  });
+
+  test('live raw v1 heartbeat still uses protocol ping', () async {
+    if (!_liveTestsEnabled()) {
+      return;
+    }
+
+    final socket = await WebSocket.connect(_rawSocketUrl(7));
+    var done = false;
+    final messages = <Object?>[];
+    final subscription = socket.listen(
+      messages.add,
+      onDone: () => done = true,
+    );
+    addTearDown(() async {
+      await subscription.cancel();
+      if (socket.closeCode == null) {
+        await socket.close();
+      }
+    });
+
+    final handshake = jsonDecode(
+      await _waitForValue(() => messages.isNotEmpty ? messages.removeAt(0) as String : null),
+    ) as Map<String, Object?>;
+    expect(handshake['event'], 'pusher:connection_established');
+
+    final ping = jsonDecode(
+      await _waitForValue(
+        () => messages.isNotEmpty ? messages.removeAt(0) as String : null,
+        timeout: const Duration(seconds: 6),
+      ),
+    ) as Map<String, Object?>;
+    expect(ping['event'], 'pusher:ping');
+
+    socket.add(jsonEncode(<String, Object>{'event': 'pusher:pong', 'data': <String, Object>{}}));
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(done, isFalse);
+  });
+
   test('live delta integration reconstructs compressed event', () async {
     if (!_liveTestsEnabled()) {
       return;
@@ -507,6 +594,23 @@ class ValueBox<T> {
 }
 
 bool _liveTestsEnabled() => Platform.environment['SOCKUDO_LIVE_TESTS'] == '1';
+
+String _rawSocketUrl(int protocolVersion) {
+  final parameters = <String, String>{
+    'protocol': '$protocolVersion',
+    'client': 'flutter-live',
+    'version': '1.0.0',
+    if (protocolVersion == 2) 'format': 'json',
+  };
+
+  return Uri(
+    scheme: 'ws',
+    host: '127.0.0.1',
+    port: 6001,
+    path: '/app/app-key',
+    queryParameters: parameters,
+  ).toString();
+}
 
 SockudoWireFormat _liveWireFormat() {
   switch (Platform.environment['SOCKUDO_WIRE_FORMAT']?.toLowerCase()) {

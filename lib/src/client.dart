@@ -308,7 +308,10 @@ class SockudoClient {
   void _openWebSocket(SockudoTransport transport) {
     _currentTransport = transport;
     final uri = _socketUri(transport);
-    final channel = IOWebSocketChannel.connect(uri);
+    final channel = IOWebSocketChannel.connect(
+      uri,
+      pingInterval: options.protocolVersion >= 2 ? _config.activityTimeout : null,
+    );
     _webSocket = channel;
     _socketSubscription = channel.stream.listen(
       _handleRawMessage,
@@ -621,6 +624,9 @@ class SockudoClient {
   }
 
   void _sendPing() {
+    if (options.protocolVersion >= 2) {
+      return;
+    }
     _sendEvent(_p.event('ping'), const <String, Object?>{}, null);
     _activityTimer?.cancel();
     _activityTimer = Timer(_config.pongTimeout, () {
@@ -630,6 +636,10 @@ class SockudoClient {
 
   void _resetActivityTimer() {
     _activityTimer?.cancel();
+    if (options.protocolVersion >= 2) {
+      _activityTimer = null;
+      return;
+    }
     _activityTimer = Timer(_config.activityTimeout, _sendPing);
   }
 

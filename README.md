@@ -73,6 +73,12 @@ final v2Client = SockudoClient(
 );
 ```
 
+Protocol V2 heartbeat behavior:
+
+- Sockudo servers use native WebSocket ping/pong frames for automatic heartbeat traffic
+- Flutter/Dart runtimes may still use lightweight `sockudo:ping` / `sockudo:pong` fallback messages for client-side activity checks where native ping APIs are not exposed consistently
+- fallback heartbeat messages are intentionally excluded from V2 recovery metadata such as `message_id`, `serial`, and `stream_id`
+
 ## Advanced Usage
 
 ### Channel Authorization
