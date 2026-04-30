@@ -324,6 +324,104 @@ class MessageVersionsPage {
   }
 }
 
+class PublishAnnotationRequest {
+  const PublishAnnotationRequest({
+    required this.type,
+    this.name,
+    this.clientId,
+    this.socketId,
+    this.count,
+    this.data,
+    this.encoding,
+  });
+
+  final String type;
+  final String? name;
+  final String? clientId;
+  final String? socketId;
+  final int? count;
+  final Object? data;
+  final String? encoding;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'type': type,
+    'name': ?name,
+    'clientId': ?clientId,
+    'socketId': ?socketId,
+    'count': ?count,
+    'data': ?data,
+    'encoding': ?encoding,
+  };
+}
+
+class PublishAnnotationResponse {
+  const PublishAnnotationResponse({required this.annotationSerial});
+
+  final String annotationSerial;
+}
+
+class DeleteAnnotationResponse {
+  const DeleteAnnotationResponse({
+    required this.annotationSerial,
+    required this.deletedAnnotationSerial,
+  });
+
+  final String annotationSerial;
+  final String deletedAnnotationSerial;
+}
+
+class AnnotationEventsParams {
+  const AnnotationEventsParams({
+    this.type,
+    this.limit,
+    this.fromSerial,
+    this.socketId,
+  });
+
+  final String? type;
+  final int? limit;
+  final String? fromSerial;
+  final String? socketId;
+
+  Map<String, Object> toJson() => <String, Object>{
+    'type': ?type,
+    'limit': ?limit,
+    'fromSerial': ?fromSerial,
+    'socketId': ?socketId,
+  };
+}
+
+class AnnotationEventsPage {
+  AnnotationEventsPage({
+    required this.channel,
+    required this.messageSerial,
+    required this.limit,
+    required this.hasMore,
+    required this.nextCursor,
+    required this.items,
+    Future<AnnotationEventsPage> Function(String cursor)? fetchNext,
+  }) : _fetchNext = fetchNext;
+
+  final String channel;
+  final String messageSerial;
+  final int limit;
+  final bool hasMore;
+  final String? nextCursor;
+  final List<Map<Object?, Object?>> items;
+  final Future<AnnotationEventsPage> Function(String cursor)? _fetchNext;
+
+  bool hasNext() => hasMore && nextCursor != null;
+
+  Future<AnnotationEventsPage> next() {
+    final cursor = nextCursor;
+    final fetchNext = _fetchNext;
+    if (cursor == null || fetchNext == null || !hasNext()) {
+      throw StateError('No more pages available');
+    }
+    return fetchNext(cursor);
+  }
+}
+
 sealed class AuthValue {
   const AuthValue();
 
@@ -420,12 +518,14 @@ class SubscriptionOptions {
     this.delta,
     this.events,
     this.rewind,
+    this.annotationSubscribe = false,
   });
 
   final FilterNode? filter;
   final ChannelDeltaSettings? delta;
   final List<String>? events;
   final SubscriptionRewind? rewind;
+  final bool annotationSubscribe;
 }
 
 class SubscriptionRewind {

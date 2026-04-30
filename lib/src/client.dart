@@ -171,7 +171,9 @@ class SockudoClient {
     if (options != null) {
       channel.filter = options.filter;
       channel.deltaSettings = options.delta;
+      channel.eventsFilter = options.events;
       channel.rewind = options.rewind;
+      channel.annotationSubscribe = options.annotationSubscribe;
     }
     channel._subscribeIfPossible();
     return channel;
@@ -717,7 +719,9 @@ class SockudoChannel {
   int? subscriptionCount;
   FilterNode? filter;
   ChannelDeltaSettings? deltaSettings;
+  List<String>? eventsFilter;
   SubscriptionRewind? rewind;
+  bool annotationSubscribe = false;
 
   EventBindingToken on(String eventName, EventCallback callback) =>
       _dispatcher.bind(eventName, callback);
@@ -786,8 +790,14 @@ class SockudoChannel {
       if (deltaSettings != null) {
         payload['delta'] = deltaSettings!.toSubscriptionValue();
       }
+      if (eventsFilter != null) {
+        payload['events'] = eventsFilter;
+      }
       if (rewind != null) {
         payload['rewind'] = rewind!.toSubscriptionValue();
+      }
+      if (annotationSubscribe) {
+        payload['modes'] = const <String>['SUBSCRIBE', 'ANNOTATION_SUBSCRIBE'];
       }
       client._sendEvent(client._p.event('subscribe'), payload, null);
     } catch (error) {
@@ -825,6 +835,17 @@ class SockudoChannel {
       final data = event.data as Map<Object?, Object?>?;
       subscriptionCount = data?['subscription_count'] as int?;
       _dispatcher.emit(p.event('subscription_count'), event.data);
+    } else if (event.event == p.internal('message')) {
+      final data = event.data as Map<Object?, Object?>?;
+      if (data?['action'] == 'message.summary') {
+        _dispatcher.emit('message.summary', event.data);
+      }
+    } else if (event.event == p.internal('annotation')) {
+      final data = event.data as Map<Object?, Object?>?;
+      final action = data?['action'] as String?;
+      if (action != null) {
+        _dispatcher.emit(action, event.data);
+      }
     } else if (!p.isInternalEvent(event.event)) {
       _dispatcher.emit(
         event.event,
@@ -832,6 +853,33 @@ class SockudoChannel {
         metadata: EventMetadata(userId: event.userId),
       );
     }
+  }
+
+  Future<PublishAnnotationResponse> publishAnnotation(
+    String messageSerial,
+    PublishAnnotationRequest annotation,
+  ) {
+    return client._config.publishAnnotation(name, messageSerial, annotation);
+  }
+
+  Future<DeleteAnnotationResponse> deleteAnnotation(
+    String messageSerial,
+    String annotationSerial, {
+    String? socketId,
+  }) {
+    return client._config.deleteAnnotation(
+      name,
+      messageSerial,
+      annotationSerial,
+      socketId: socketId,
+    );
+  }
+
+  Future<AnnotationEventsPage> listAnnotations(
+    String messageSerial, [
+    AnnotationEventsParams params = const AnnotationEventsParams(),
+  ]) {
+    return client._config.listAnnotations(name, messageSerial, params);
   }
 }
 
@@ -1563,6 +1611,111 @@ class ResolvedConfiguration {
     );
   }
 
+  Future<PublishAnnotationResponse> publishAnnotation(
+    String channelName,
+    String messageSerial,
+    PublishAnnotationRequest annotation,
+  ) async {
+    final config = options.versionedMessages;
+    if (config == null) {
+      throw const SockudoException(
+        'versionedMessages.endpoint must be configured to use publishAnnotation(). This endpoint should proxy requests to the Sockudo server REST API.',
+      );
+    }
+
+    final payload = await _performPresenceHistoryRequest(
+      endpoint: config.endpoint,
+      headers: <String, String>{
+        ...config.headers,
+        ...?config.headersProvider?.call(),
+      },
+      channelName: channelName,
+      params: const <String, Object>{},
+      action: 'publish_annotation',
+      messageSerial: messageSerial,
+      annotation: annotation.toJson(),
+    );
+
+    return PublishAnnotationResponse(
+      annotationSerial: payload['annotationSerial'] as String? ?? '',
+    );
+  }
+
+  Future<DeleteAnnotationResponse> deleteAnnotation(
+    String channelName,
+    String messageSerial,
+    String annotationSerial, {
+    String? socketId,
+  }) async {
+    final config = options.versionedMessages;
+    if (config == null) {
+      throw const SockudoException(
+        'versionedMessages.endpoint must be configured to use deleteAnnotation(). This endpoint should proxy requests to the Sockudo server REST API.',
+      );
+    }
+
+    final payload = await _performPresenceHistoryRequest(
+      endpoint: config.endpoint,
+      headers: <String, String>{
+        ...config.headers,
+        ...?config.headersProvider?.call(),
+      },
+      channelName: channelName,
+      params: const <String, Object>{},
+      action: 'delete_annotation',
+      messageSerial: messageSerial,
+      annotationSerial: annotationSerial,
+      socketId: socketId,
+    );
+
+    return DeleteAnnotationResponse(
+      annotationSerial: payload['annotationSerial'] as String? ?? '',
+      deletedAnnotationSerial:
+          payload['deletedAnnotationSerial'] as String? ?? '',
+    );
+  }
+
+  Future<AnnotationEventsPage> listAnnotations(
+    String channelName,
+    String messageSerial,
+    AnnotationEventsParams params,
+  ) async {
+    final config = options.versionedMessages;
+    if (config == null) {
+      throw const SockudoException(
+        'versionedMessages.endpoint must be configured to use listAnnotations(). This endpoint should proxy requests to the Sockudo server REST API.',
+      );
+    }
+
+    final payload = await _performPresenceHistoryRequest(
+      endpoint: config.endpoint,
+      headers: <String, String>{
+        ...config.headers,
+        ...?config.headersProvider?.call(),
+      },
+      channelName: channelName,
+      params: params.toJson(),
+      action: 'list_annotations',
+      messageSerial: messageSerial,
+    );
+
+    return _decodeAnnotationEventsPage(
+      payload,
+      channelName,
+      messageSerial,
+      (cursor) => listAnnotations(
+        channelName,
+        messageSerial,
+        AnnotationEventsParams(
+          type: params.type,
+          limit: params.limit,
+          fromSerial: cursor,
+          socketId: params.socketId,
+        ),
+      ),
+    );
+  }
+
   Future<Map<Object?, Object?>> _performPresenceHistoryRequest({
     required String endpoint,
     required Map<String, String> headers,
@@ -1570,6 +1723,9 @@ class ResolvedConfiguration {
     required Map<String, Object> params,
     required String action,
     String? messageSerial,
+    String? annotationSerial,
+    String? socketId,
+    Map<String, Object?>? annotation,
   }) async {
     final response = await _httpClient.post(
       Uri.parse(endpoint),
@@ -1579,6 +1735,9 @@ class ResolvedConfiguration {
         'params': params,
         'action': action,
         'messageSerial': messageSerial,
+        'annotationSerial': annotationSerial,
+        'socketId': socketId,
+        'annotation': annotation,
       }),
     );
 
@@ -1633,6 +1792,27 @@ class ResolvedConfiguration {
       limit: (payload['limit'] as num?)?.toInt() ?? 0,
       hasMore: payload['has_more'] as bool? ?? false,
       nextCursor: payload['next_cursor'] as String?,
+      fetchNext: fetchNext,
+    );
+  }
+
+  AnnotationEventsPage _decodeAnnotationEventsPage(
+    Map<Object?, Object?> payload,
+    String channelName,
+    String messageSerial,
+    Future<AnnotationEventsPage> Function(String cursor) fetchNext,
+  ) {
+    final items = (payload['items'] as List<Object?>? ?? const <Object?>[])
+        .whereType<Map<Object?, Object?>>()
+        .toList(growable: false);
+
+    return AnnotationEventsPage(
+      channel: payload['channel'] as String? ?? channelName,
+      messageSerial: payload['messageSerial'] as String? ?? messageSerial,
+      limit: (payload['limit'] as num?)?.toInt() ?? 0,
+      hasMore: payload['hasMore'] as bool? ?? false,
+      nextCursor: payload['nextCursor'] as String?,
+      items: items,
       fetchNext: fetchNext,
     );
   }
