@@ -235,6 +235,41 @@ final snapshot = await channel.snapshot(
 );
 ```
 
+### Push Proxy Helpers
+
+Push registration and publish helpers are HTTP/proxy surfaces. Keep Sockudo app secrets on your backend and point the client helper at your own proxy/admin endpoint.
+
+- `publish()` and `publishBatch()` always send `sync: false`
+- publish calls should expect `202 Accepted` plus a `publish_id`
+- list helpers use `limit` and `cursor` query parameters
+
+```dart
+import 'package:sockudo_flutter/sockudo_flutter.dart';
+
+final push = SockudoPushRegistration(
+  const PushRegistrationOptions(
+    endpoint: 'https://api.example.com/sockudo/push',
+    headers: <String, String>{'Authorization': 'Bearer session-token'},
+  ),
+);
+
+final publish = await push.publish(<String, Object?>{
+  'recipients': <Map<String, Object?>>[
+    <String, Object?>{'type': 'channel', 'channel': 'orders'},
+  ],
+  'payload': <String, Object?>{
+    'title': 'Order updated',
+    'body': 'Ready for pickup',
+  },
+});
+print(publish['publish_id']);
+
+final page = await push.listChannelSubscriptions(
+  const PushSubscriptionParams(deviceId: 'device-1', limit: 20),
+);
+print(page['next_cursor']);
+```
+
 ### Encrypted Channels
 
 `private-encrypted-*` channels use the `sharedSecret` returned by your auth endpoint or custom handler. Payload decryption is handled automatically.

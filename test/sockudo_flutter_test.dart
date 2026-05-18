@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:sockudo_flutter/sockudo_flutter.dart';
 import 'package:sockudo_flutter/src/delta_compression.dart';
 import 'package:sockudo_flutter/src/fossil_delta.dart';
@@ -125,6 +126,71 @@ void main() {
     expect(page.hasNext(), isTrue);
     await page.next();
     expect(capturedCursor, 'cursor-2');
+  });
+
+  test('push proxy helpers use backend endpoint and async publish defaults', () async {
+    final requests = <http.Request>[];
+    final client = RecordingHttpClient((request) async {
+      requests.add(request);
+      if (request.url.path.endsWith('/publish')) {
+        return http.Response(
+          jsonEncode(<String, Object?>{'publish_id': 'pub_123'}),
+          202,
+          headers: <String, String>{'content-type': 'application/json'},
+        );
+      }
+      return http.Response(
+        jsonEncode(<String, Object?>{'items': <Object?>[], 'has_more': false}),
+        200,
+        headers: <String, String>{'content-type': 'application/json'},
+      );
+    });
+
+    final push = SockudoPushRegistration(
+      const PushRegistrationOptions(
+        endpoint: 'https://api.example.test/push/',
+        headers: <String, String>{'Authorization': 'Bearer session'},
+      ),
+      httpClient: client,
+    );
+
+    final publish = await push.publish(<String, Object?>{
+      'recipients': <Map<String, Object?>>[
+        <String, Object?>{'type': 'channel', 'channel': 'orders'},
+      ],
+      'payload': <String, Object?>{'title': 'Order', 'body': 'Updated'},
+    });
+    await push.updateDeviceRegistration(<String, Object?>{
+      'id': 'device-1',
+      'formFactor': 'phone',
+      'platform': 'android',
+      'timezone': 'UTC',
+      'locale': 'en',
+      'push': <String, Object?>{
+        'recipient': <String, Object?>{
+          'transportType': 'gcm',
+          'registrationToken': 'rotated',
+        },
+      },
+    }, 'identity');
+    await push.listChannelSubscriptions(
+      const PushSubscriptionParams(deviceId: 'device-1', limit: 10, cursor: 'c1'),
+    );
+
+    expect(publish, <Object?, Object?>{'publish_id': 'pub_123'});
+    expect(requests[0].url.toString(), 'https://api.example.test/push/publish');
+    expect(requests[0].method, 'POST');
+    expect(jsonDecode(requests[0].body)['sync'], isFalse);
+    expect(requests[0].headers['Authorization'], 'Bearer session');
+
+    expect(
+      requests[1].headers['X-Sockudo-Device-Identity-Token'],
+      'identity',
+    );
+    expect(
+      requests[2].url.toString(),
+      'https://api.example.test/push/channelSubscriptions?deviceId=device-1&limit=10&cursor=c1',
+    );
   });
 
   test('applies insert-only fossil delta', () {
@@ -587,6 +653,28 @@ void main() {
     expect(decrypted['message'], 'secret hello');
     client.close();
   });
+}
+
+class RecordingHttpClient extends http.BaseClient {
+  RecordingHttpClient(this._handler);
+
+  final Future<http.Response> Function(http.Request request) _handler;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final streamed = request.finalize();
+    final bytes = await streamed.toBytes();
+    final copy = http.Request(request.method, request.url)
+      ..headers.addAll(request.headers)
+      ..bodyBytes = bytes;
+    final response = await _handler(copy);
+    return http.StreamedResponse(
+      Stream<List<int>>.value(response.bodyBytes),
+      response.statusCode,
+      headers: response.headers,
+      request: request,
+    );
+  }
 }
 
 class ValueBox<T> {
